@@ -45,6 +45,8 @@ lanes:
     hard_timeout_ms: 2000
     max_qps: 500
     max_llm_calls: 0
+    cache_ttl_seconds: 900                # L0 语义缓存条目 TTL（safe_result_key 已含 watermark，变更即换键）
+    singleflight_refcount_ttl_seconds: 300  # Redis 引用计数键的兜底过期，防进程崩溃悬挂
 
   L1_FAST_OLAP:
     description: "标准认证指标在线秒级查询 (主力引擎: Apache Doris; v1 本地 CambriX 为 Doris 3.0.8 单节点同构)"
@@ -184,6 +186,7 @@ engine_redlines:
     max_scan_rows: 100000
     forbid_analytics_groupby: true
     forbid_multi_table_large_join: true
+    max_join_tables: 1
   hbase:
     role: "PHASE_3_KV_PROFILE_POINT_LOOKUP"
     require_rowkey_encoder_spec: true

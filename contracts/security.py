@@ -44,24 +44,43 @@ SAFE_KEY_COMPONENT_ORDER: tuple[str, ...] = (
 _COMPONENT_SEPARATOR = "\x1f"
 
 
+def _canon(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {k: _canon(obj[k]) for k in sorted(obj)}
+    if isinstance(obj, (list, tuple)):
+        items = [_canon(item) for item in obj]
+        if all(not isinstance(item, (dict, list)) for item in items):
+            return sorted(items, key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
+        return items
+    return obj
+
+
 def canonical_json(value: Any) -> str:
     """确定性 JSON 序列化：对象键升序，标量数组按规范字符串升序。
 
     该函数是 ``rls_scope_hash`` 的唯一定义，全系统（缓存 / SingleFlight / 记忆 / 卡片 / 快照）
     必须复用，严禁各自实现（DRY）。
     """
+    return json.dumps(_canon(value), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
-    def _canon(obj: Any) -> Any:
+
+def canonical_json_ordered(value: Any) -> str:
+    """确定性 JSON 序列化：对象键升序，但**数组顺序保持原样**。
+
+    用于 ``canonical_dsl_hash`` 与结果指纹：DSL 中 ``metric_candidate_refs`` /
+    ``group_by_dim_refs`` 的顺序决定 SQL 的 ``value_N`` 与列顺序，若像
+    :func:`canonical_json` 那样排序数组，会让"指标 A,B"与"指标 B,A"共享缓存键却
+    返回错列结果。
+    """
+
+    def _ordered(obj: Any) -> Any:
         if isinstance(obj, dict):
-            return {k: _canon(obj[k]) for k in sorted(obj)}
+            return {k: _ordered(obj[k]) for k in sorted(obj)}
         if isinstance(obj, (list, tuple)):
-            items = [_canon(item) for item in obj]
-            if all(not isinstance(item, (dict, list)) for item in items):
-                return sorted(items, key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
-            return items
+            return [_ordered(item) for item in obj]
         return obj
 
-    return json.dumps(_canon(value), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return json.dumps(_ordered(value), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _sha256_hex(payload: str) -> str:
@@ -196,6 +215,7 @@ __all__ = [
     "RlsOrgScope",
     "UserSecurityContext",
     "canonical_json",
+    "canonical_json_ordered",
     "compute_rls_scope_hash",
     "compute_safe_result_key",
 ]

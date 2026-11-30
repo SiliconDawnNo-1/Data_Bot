@@ -237,7 +237,7 @@ flowchart TB
 - [x] **Milestone 1-B** ✅ 2026-12-01：`databot_seed` 确定性工厂（8,010 行 + `TRAP-01`~`TRAP-10`）+ 独立 Oracle `tests/fixtures/oracle_ground_truth.json`；Doris 16 表 / MySQL 3 表 / PG 11 表种子 + Gravitino 双 catalog 校验；L1 71 条 + 实库对账 6 条全绿
 - [x] **Milestone 2-A** ✅ 2026-12-01：`C3` 单趟 SQLGlot IR 编译器（对称预聚合 CTE / `NOT EXISTS` / COALESCE / SCD2 半开区间 / 双期对齐 / 会计对账桥 / 加权 DAG / 半可加拦截 / 结构化 RLS / 四重物化剪枝 / 分级 k-匿名 HAVING）+ `C4` Gate 1/2 静态栅栏；L1 18 条编译器契约 + 12 组 SQL 快照 + Doris 实跑对账（RT-04~08、10、11②、13）全绿
 - [x] **Milestone 2-B** ✅ 2026-12-01：`C2` 因果 2-Stage 五步意图引擎（隔离指代继承 / 确定性企业日历 / 槽位规则 + LLM 严格 JSON Schema + 录制回放 / NEOR 枚举零幻觉链接 / 三态消歧门控 / 封闭 DSL 签发）；RT-01、03、09、11① 与旗舰两轮追问全绿
-- [ ] **Milestone 3**：`C5` QCRG 四级 CBO + 三键合一缓存 & SingleFlight + 1s 物理 `KILL QUERY` + Gate 4 & 三级凭证（攻克 `RT-02`）
+- [x] **Milestone 3** ✅ 2026-12-01：`C5` QCRG 四级 CBO（内存初筛 + 灰区 200ms `EXPLAIN`）/ 三键合一 L0 语义缓存 / 引用计数 SingleFlight（50 并发→1 次物理）/ `aiomysql` 可取消执行器（1s 内物理 `KILL QUERY`、0 僵尸）/ Gate 4 统计体检（冷启动 `EXPLORATORY` 不阻断）/ 三级 `Verifiable Data Receipt` / Redis 停机降级矩阵；RT-02 与取消 SLA 全绿
 - [ ] **Milestone 4 (Stage A / Wave 1 交付)**：`C1` FastAPI 零信任网关 + Host FSM + 9 类 SSE + `[P3] ext_viz_trace`（**`RT-01`~`RT-14` 端到端全绿**）
 - [ ] **Milestone 5 (Stage B / Wave 2 交付)**：`[P1]` 记忆预热 + `[P4]` KPI 卡片 + `[P6]` 每日快照 + `[P7]` 步级纠偏与四眼审批（**`RT-01`~`RT-18` 18/18 全绿**）
 - [ ] **Milestone 6 (Stage C / Wave 3 交付)**：无网白名单统计沙箱 + `[P2]` 3 大认证 Skill + `[P5]` 主动洞察 + `C6` Schema Drift 哨兵与资产提案

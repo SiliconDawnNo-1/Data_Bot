@@ -117,6 +117,8 @@ class LaneConfig(_StrictModel):
     max_concurrent_global: int | None = None
     max_concurrent_per_dept: int | None = None
     sync_execution_forbidden: bool | None = None
+    cache_ttl_seconds: int | None = None
+    singleflight_refcount_ttl_seconds: int | None = None
 
 
 class CalendarConfig(_StrictModel):
@@ -266,6 +268,11 @@ class Guardrails(_StrictModel):
             raise ValueError(f"缺少车道定义: {sorted(missing)}")
         if self.lanes["L3_ASYNC_BATCH"].sync_execution_forbidden is not True:
             raise ValueError("L3 车道必须禁止同步执行")
+        l0 = self.lanes["L0_CACHE_KV"]
+        if not l0.cache_ttl_seconds or l0.cache_ttl_seconds <= 0:
+            raise ValueError("L0 cache_ttl_seconds 必须为正整数")
+        if not l0.singleflight_refcount_ttl_seconds or l0.singleflight_refcount_ttl_seconds <= 0:
+            raise ValueError("L0 singleflight_refcount_ttl_seconds 必须为正整数")
         return self
 
     @property

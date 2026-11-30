@@ -26,6 +26,8 @@ class RuntimeSettings(BaseSettings):
     postgres_dsn: str = "postgresql://databot:databot_local_pg@127.0.0.1:15432/databot"
 
     redis_url: str = "redis://127.0.0.1:6379/0"
+    redis_socket_timeout_s: float = 1.0
+    redis_socket_connect_timeout_s: float = 1.0
 
     doris_host: str = "127.0.0.1"
     doris_port: int = 9030
