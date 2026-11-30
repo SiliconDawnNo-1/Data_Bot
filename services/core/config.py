@@ -119,6 +119,14 @@ class LaneConfig(_StrictModel):
     sync_execution_forbidden: bool | None = None
 
 
+class CalendarConfig(_StrictModel):
+    """确定性企业日历（Step 1 时间解析唯一真源）。"""
+
+    timezone: str
+    fiscal_year_start_month: int = Field(ge=1, le=12)
+    week_start_day: Literal["MONDAY", "SUNDAY"]
+
+
 class CboEstimation(_StrictModel):
     primary_mode: str
     explain_gray_zone_enabled: bool
@@ -239,6 +247,7 @@ class Guardrails(_StrictModel):
     schema_version: str
     effective_date: str
     security_keys: SecurityKeys
+    calendar: CalendarConfig
     lanes: dict[str, LaneConfig]
     loop_and_budget_caps: LoopAndBudgetCaps
     disambiguation: Disambiguation
@@ -449,6 +458,11 @@ def active_profile_name(default: str = "local_lite") -> str:
     return os.environ.get("DATABOT_PROFILE", default)
 
 
+def calendar_config() -> CalendarConfig:
+    """确定性企业日历（Step 1 时间解析唯一真源）。"""
+    return guardrails().calendar
+
+
 def active_profile(name: str | None = None) -> RuntimeProfile:
     profile_name = name or active_profile_name()
     profiles = feature_flags().runtime_profiles
@@ -461,11 +475,13 @@ def active_profile(name: str | None = None) -> RuntimeProfile:
 __all__ = [
     "Guardrails",
     "FeatureFlags",
+    "CalendarConfig",
     "ExtensionConfig",
     "RuntimeProfile",
     "LaneConfig",
     "active_profile",
     "active_profile_name",
+    "calendar_config",
     "feature_flags",
     "guardrails",
     "repo_root",

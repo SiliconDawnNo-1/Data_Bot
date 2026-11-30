@@ -89,7 +89,7 @@ async def test_postgres_identities_and_watermarks() -> None:
         assert wm["dqc_status"] == "NOT_READY"
         assert wm["lock_status"] == "OPEN"
         metrics = await conn.fetchval("SELECT count(*) FROM data_agent_meta.metric_definition")
-        assert int(metrics) == 9
+        assert int(metrics) == 11
     finally:
         await conn.close()
 
@@ -105,4 +105,4 @@ async def test_mysql_oltp_rows_loaded() -> None:
             (count,) = await cur.fetchone()
     finally:
         conn.close()
-    assert int(count) == 240
+    assert int(count) == 340

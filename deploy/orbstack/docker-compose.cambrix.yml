@@ -157,7 +157,7 @@ services:
       resources:
         limits:
           cpus: "2.0"
-          memory: 2560M
+          memory: 3072M
     healthcheck:
       test: ["CMD-SHELL", "mysql -h127.0.0.1 -P9030 -uroot -Nse 'SHOW BACKENDS' | grep -qE '[[:space:]]true[[:space:]]'"]
       interval: 15s

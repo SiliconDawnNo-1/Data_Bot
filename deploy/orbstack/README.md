@@ -9,7 +9,7 @@
 | `postgres-control` | `pgvector/pgvector:pg16` | `127.0.0.1:15432` | `databot` / `databot_local_pg`，库 `databot`、`gravitino` | 0.75 CPU / 512 MB |
 | `redis-cache` | `redis/redis-stack-server:7.2.0-v10` | `127.0.0.1:6379` | 无密码 | 0.25 CPU / 256 MB |
 | `mysql-oltp` | `mysql:8.0` | `127.0.0.1:13306` | `databot` / `databot_local_mysql`，库 `databot_oltp` | 0.5 CPU / 512 MB |
-| `doris` | `apache/doris:3.0.8-all`（原生 arm64） | `9030`(MySQL 协议) / `8030`(FE UI) / `8040`(BE) | `root` / 空密码 | 2 CPU / 2.5 GB |
+| `doris` | `apache/doris:3.0.8-all`（原生 arm64） | `9030`(MySQL 协议) / `8030`(FE UI) / `8040`(BE) | `root` / 空密码 | 2 CPU / 3.0 GB |
 | `gravitino-server` | `apache/gravitino:1.0.0` | `127.0.0.1:8090` | 无鉴权（本地） | 0.75 CPU / 1 GB |
 
 已初始化的内容：

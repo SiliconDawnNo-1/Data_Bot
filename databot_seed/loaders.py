@@ -194,6 +194,12 @@ async def load_mysql(settings: RuntimeSettings, dataset: Dataset) -> dict[str, i
 
 def _metric_rows() -> list[dict[str, Any]]:
     doc = ontology()
+    # 控制面 DDL 使用更细粒度的可加性枚举；语义层 SEMI_ADDITIVE 映射为 TIME_LAST
+    additivity_for_ddl = {
+        "ADDITIVE": "ADDITIVE",
+        "SEMI_ADDITIVE": "SEMI_ADDITIVE_TIME_LAST",
+        "NON_ADDITIVE_COMPOSITE": "NON_ADDITIVE_COMPOSITE",
+    }
     rows: list[dict[str, Any]] = []
     for metric in doc.metrics:
         payload = metric.model_dump(mode="json")
@@ -204,7 +210,7 @@ def _metric_rows() -> list[dict[str, Any]]:
                 "metric_cn_name": metric.cn_name,
                 "domain_id": metric.domain_id,
                 "complexity_class": "ATOMIC_SIMPLE",
-                "additivity_type": metric.additivity,
+                "additivity_type": additivity_for_ddl.get(metric.additivity, metric.additivity),
                 "supported_grains": json.dumps(["DAY", "MONTH"], ensure_ascii=False),
                 "business_formula_doc": metric.business_formula_doc,
                 "compiler_spec_yaml": yaml.safe_dump(payload, allow_unicode=True),
@@ -379,6 +385,12 @@ async def seed_postgres(settings: RuntimeSettings, dataset: Dataset) -> dict[str
                     (dataset_uri(table), partition, datetime(2026, 11, 1, 2, 30, tzinfo=timezone(timedelta(hours=8))), "PASSED", "LOCKED",
                      len(dataset.rows(table)))
                 )
+            for table in ("dws_sales_contract_daily", "dws_ad_billing_consume_d"):
+                watermark_rows.append(
+                    (dataset_uri(table), "2026-11",
+                     datetime(2026, 12, 1, 2, 30, tzinfo=timezone(timedelta(hours=8))),
+                     "PASSED", "LOCKED", len(dataset.rows(table)))
+                )
             watermark_rows.append(
                 (dataset_uri("ads_fin_recognized_revenue_m"), "2026-11", datetime(2026, 12, 1, 2, 30, tzinfo=timezone(timedelta(hours=8))),
                  "NOT_READY", "OPEN", len(dataset.rows("ads_fin_recognized_revenue_m")) // 4)
@@ -396,7 +408,7 @@ async def seed_postgres(settings: RuntimeSettings, dataset: Dataset) -> dict[str
                 "(entity_uri, tenant_id, entity_name, domain_id, primary_key_semantic, backing_datasets, "
                 " domain_scoped_synonyms) "
                 "VALUES ($1,'default','企业客户/商户','executive_cross_domain','customer_uid',$2::jsonb,$3::jsonb)",
-                "entity://enterprise/customer",
+                "entity://executive_cross_domain/customer",
                 json.dumps([{"gravitino_uri": dataset_uri("dim_enterprise_customer_scd2"),
                              "engine_id": "doris_local_01", "pk_column": "customer_id",
                              "scd_type": "SCD2_HALF_OPEN"}]),
@@ -426,7 +438,7 @@ async def seed_postgres(settings: RuntimeSettings, dataset: Dataset) -> dict[str
                 "(dim_uri, tenant_id, dim_code, dim_cn_name, domain_id, entity_uri, dim_type, dataset_uri, "
                 " physical_expr_json, temporal_join_policy, snapshot_alignment_policy, cardinality_tier, "
                 " value_index_enabled, rls_protected_column, business_definition, spec_hash) "
-                "VALUES ($1,'default',$2,$3,$4,'entity://enterprise/customer',$5,$6,$7::jsonb,'AS_WAS',"
+                "VALUES ($1,'default',$2,$3,$4,'entity://executive_cross_domain/customer',$5,$6,$7::jsonb,'AS_WAS',"
                 " 'AS_WAS_SCD2_HALF_OPEN',$8,$9,$10,$11,$12)",
                 [
                     (r[0], r[1], r[2], r[3], r[4], r[5], json.dumps(r[6], ensure_ascii=False), r[7],

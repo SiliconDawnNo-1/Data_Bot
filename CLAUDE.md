@@ -54,7 +54,7 @@
    - 应用本体 `databot-engine`（Python 3.11 + FastAPI + 交互界面）在开发阶段作为第 6 个服务加入，端口 `8000`。
 
 2. **资源纪律（宿主 16 GB，OrbStack VM 8 GB，必须可被普通笔记本同时办公）**：
-   - 每个容器设置 `deploy.resources.limits`；全栈常驻内存目标 **≤ 4.5 GB**（PG 512 MB / Redis 256 MB / MySQL 512 MB / Doris 2.5 GB / Gravitino 1 GB）。
+   - 每个容器设置 `deploy.resources.limits`；全栈常驻内存目标 **≤ 4.5 GB**（PG 512 MB / Redis 256 MB / MySQL 512 MB / Doris 3.0 GB / Gravitino 1 GB）。
    - **测试数据一律小批量**：合成明细总量控制在 **≤ 5 万行/域、全库 ≤ 30 万行**；Doris 单副本、单 BE、关闭多余 compaction 并发；禁止灌入百万级以上数据。
    - Doris FE JVM 堆 ≤ 1 GB、BE `mem_limit` ≤ 1.5 GB；MySQL `innodb_buffer_pool_size=128M`；PG `shared_buffers=128MB`；Redis `maxmemory=192mb`。
    - 数据卷使用命名卷，日志 `max-size=10m`，避免磁盘无限增长。

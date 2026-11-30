@@ -110,7 +110,7 @@ def test_property_sum_is_one_and_bounds(raw: list[float], picks: list[bool], val
 def test_ontology_registers_expected_metrics_and_bridge_closure() -> None:
     doc = ontology()
     uris = {m.metric_uri for m in doc.metrics}
-    assert len(uris) == 8
+    assert len(uris) == 10
     assert "metric://sales/net_revenue@v1" in uris
     assert "metric://finance/net_revenue@v1" in uris
     bridge = doc.reconciliation_bridges[0]

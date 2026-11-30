@@ -21,6 +21,7 @@ from services.core.config import repo_root
 
 Additivity = Literal["ADDITIVE", "NON_ADDITIVE_COMPOSITE", "SEMI_ADDITIVE"]
 CertificationTier = Literal["TIER_A_CERTIFIED", "EXPLORATORY"]
+SemiAdditivePolicy = Literal["REQUIRE_PERIOD_END_SNAPSHOT", "REQUIRE_PERIOD_START_SNAPSHOT"]
 
 
 class _Model(BaseModel):
@@ -147,6 +148,9 @@ class MetricDefinition(_Model):
     time_dimension: str
     partition_derivation_rule: str
     not_ready_policy: Literal["ABSTAIN_NULL", "FAIL_CLOSED_ALL"] | None = None
+    semi_additive_policy: SemiAdditivePolicy | None = None
+    privacy_class: Literal["L1", "L2", "L3", "L4"] = "L1"
+    privacy_entity_key: str | None = None
     mandatory_filters_json: dict[str, Any]
     measure_expression: str
     business_formula_doc: str
@@ -167,6 +171,13 @@ class MetricDefinition(_Model):
             raise ValueError(f"{self.metric_uri} 未声明 not_ready_policy，存在静默填 0 风险")
         return self
 
+    @model_validator(mode="after")
+    def _semi_additive_policy_declared(self) -> MetricDefinition:
+        # 半可加指标必须声明快照对齐策略，否则跨期 SUM 无法被 Gate 2 静态拦截
+        if self.additivity == "SEMI_ADDITIVE" and self.semi_additive_policy is None:
+            raise ValueError(f"{self.metric_uri} 为 SEMI_ADDITIVE 但未声明 semi_additive_policy")
+        return self
+
     @property
     def effective_not_ready_policy(self) -> str:
         if self.not_ready_policy:
@@ -182,15 +193,35 @@ class DimensionDefinition(_Model):
     dim_type: Literal["CATEGORICAL", "PREDEFINED_SEGMENT_FILTER", "GRANULARITY"]
     target_dataset: str
     entity_uri: str | None = None
+    physical_expr: str | None = None
     snapshot_alignment_policy: str | None = None
     temporal_join_policy: str | None = None
     value_index_enabled: bool = False
+    business_definition: str | None = None
+    filter_expression_json: dict[str, Any] | None = None
+    grain_columns: tuple[str, ...] = ()
+    rls_protected_column: bool = False
+    synonyms: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _uri_prefix(self) -> DimensionDefinition:
         if not self.dim_uri.startswith("dim://"):
             raise ValueError(f"非法维度 URI: {self.dim_uri}")
         return self
+
+
+class ValueSynonymEntry(_Model):
+    """枚举值零幻觉链接词典（Value Linker 的唯一真源）。"""
+
+    field: Literal["industry_lvl1_code", "brand_name", "region_code", "merchant_tier"]
+    value: str
+    cn_name: str
+    synonyms: tuple[str, ...] = ()
+    domain_id: str = "sales"
+
+
+class ValueDictionary(_Model):
+    entries: tuple[ValueSynonymEntry, ...] = ()
 
 
 class ReconciliationBridge(_Model):
@@ -211,6 +242,7 @@ class OntologyDocument(_Model):
     dimensions_and_segments: tuple[DimensionDefinition, ...]
     metrics: tuple[MetricDefinition, ...]
     reconciliation_bridges: tuple[ReconciliationBridge, ...] = ()
+    value_dictionary: tuple[ValueSynonymEntry, ...] = ()
 
     @model_validator(mode="after")
     def _unique_and_closed(self) -> OntologyDocument:
@@ -294,6 +326,8 @@ __all__ = [
     "DimensionDefinition",
     "MetricDefinition",
     "OntologyDocument",
+    "ValueDictionary",
+    "ValueSynonymEntry",
     "WeightContract",
     "WeightOverrideError",
     "metric_dag",

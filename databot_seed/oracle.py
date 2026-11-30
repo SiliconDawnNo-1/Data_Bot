@@ -24,19 +24,20 @@ def _sum(rows: list[dict[str, Any]], key: str) -> float:
     return round(sum(float(r[key] or 0.0) for r in rows), 2)
 
 
-def _sales_net_revenue(ds: Dataset) -> float:
+def _sales_net_revenue(ds: Dataset, month: str = "2026-10") -> float:
     return round(
         sum(
             float(r["signed_contract_amt_tax_incl"])
             - float(r["commercial_discount_amt"])
             - float(r["canceled_refund_amt"])
             for r in ds.rows("dws_sales_contract_daily")
+            if r["stat_month"] == month
         ),
         2,
     )
 
 
-def _monetization_net_revenue(ds: Dataset) -> float:
+def _monetization_net_revenue(ds: Dataset, month: str = "2026-10") -> float:
     return round(
         sum(
             float(r["cash_consume_amt"])
@@ -44,6 +45,7 @@ def _monetization_net_revenue(ds: Dataset) -> float:
             - float(r["agency_rebate_amt"])
             - float(r["traffic_channel_share_amt"])
             for r in ds.rows("dws_ad_billing_consume_d")
+            if r["stat_month"] == month
         ),
         2,
     )
@@ -179,6 +181,8 @@ def build_oracle(seed: int | None = None) -> dict[str, Any]:
     ds = build_dataset(seed) if seed is not None else build_dataset()
     sales = _sales_net_revenue(ds)
     monetization = _monetization_net_revenue(ds)
+    sales_nov = _sales_net_revenue(ds, "2026-11")
+    monetization_nov = _monetization_net_revenue(ds, "2026-11")
     finance = _finance_net_revenue(ds)
     bridge = ds.rows("ads_fin_revenue_bridge_m")[0]
     lhs = round(
@@ -249,8 +253,11 @@ def build_oracle(seed: int | None = None) -> dict[str, Any]:
             },
         },
         "metrics": {
-            "metric://sales/net_revenue@v1": {"2026-10": sales},
-            "metric://monetization/net_revenue@v2": {"2026-10": monetization},
+            "metric://sales/net_revenue@v1": {"2026-10": sales, "2026-11": sales_nov},
+            "metric://monetization/net_revenue@v2": {
+                "2026-10": monetization,
+                "2026-11": monetization_nov,
+            },
             "metric://finance/net_revenue@v1": {"2026-10": finance, "2026-11": None},
         },
         "health": _health_scores(ds),

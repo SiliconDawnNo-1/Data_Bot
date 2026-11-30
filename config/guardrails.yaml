@@ -29,6 +29,12 @@ security_keys:
     ttl_minutes: 15
     require_hmac_binding: ["trace_id", "user_id"]
 
+# 1.1 确定性企业日历 (Step 1 时间解析的唯一真源：自然年 / 财年 / 周起点 / 时区)
+calendar:
+  timezone: "Asia/Shanghai"
+  fiscal_year_start_month: 4        # 财年 Q1 = 4~6 月，Q3 = 10~12 月
+  week_start_day: "MONDAY"
+
 # 2. 四级 CBO 路由车道、资源隔离与分级 SLA (彻底消除 12s 全局 SLA 错杀冲突)
 lanes:
   L0_CACHE_KV:

@@ -99,7 +99,7 @@ flowchart TB
   4. `contracts/events_and_sse.py`：6 大领域事件信封与 9 类封闭 SSE 事件帧模型。
   5. `services/core/spi/protocols.py` + `registry.py`：7 大插件 `Protocol`（`MemoryProvider` ~ `SnapshotScheduler`）+ 带 `asyncio.wait_for(timeout)` 与 `failure_policy`（`FAIL_OPEN` / `FAIL_CLOSED` / `ISOLATED`）的统一调用装饰器。
 - **M1-B（CambriX 混合初始化与独立非循环 Oracle）**：
-  1. 编写 `deploy/orbstack/scripts/seed_cambrix_v1.py`（固定 `RNG_SEED = 20261130`，总行数严格 $\le 15$ 万行，单域 $\le 5$ 万行，保护 2.5 GB Doris 容器）：
+  1. 编写 `deploy/orbstack/scripts/seed_cambrix_v1.py`（固定 `RNG_SEED = 20261130`，总行数严格 $\le 15$ 万行，单域 $\le 5$ 万行，保护 3.0 GB Doris 容器）：
      - 在 **Doris (`127.0.0.1:9030`)** 创建 `dim` / `dwd` / `dws` / `ads` 四个 Database（全部 `replication_num=1`），建表并灌入 `TRAP-01`~`TRAP-10` 全部数据（三部门净收入 Gap、1:N×1:M 扇出合同与回款、30 天半可加库存、SCD2 月中调动 `CUST_108`、11 月财务 `audit_status='OPEN'` 未锁账、`IND_BEAUTY_04`/`Apple Inc.` 枚举、毛利异动 `-2.40pp`、99% `refund IS NULL` + 0 单 500 客诉骗子商户 + 99.9% 无黑产商户、`T_SMALL_L2`/`T_SAL_8`/`T_DOM` 隐私测试集，以及 `ads.ads_user_kpi_snapshot_d`）。
      - 在 **MySQL (`127.0.0.1:13306/databot_oltp`)** 建表并灌入 OLTP 合同/工单/商户点查表。
      - 在 **PostgreSQL (`127.0.0.1:15432/databot`, schema `data_agent_meta`)** 灌入 4 类标准测试身份（`u_sales_east`、`u_sales_south`、`u_exec_ceo`、`u_fin_analyst`）、组织闭包树、RLS/CLS 策略、分区水位（含 11 月财务未锁账状态）、Git YAML 本体与 DAG 编译索引。
@@ -235,8 +235,8 @@ flowchart TB
 - [x] **Milestone 0** ✅ 2026-12-01：`uv` 工程脚手架、`config/*.yaml` 强类型加载器（含 `llm` 路由段）、DIP 静态检查、`services.core.health` 5/5 连通
 - [x] **Milestone 1-A** ✅ 2026-12-01：`contracts/` Pydantic v2 全量契约（security / DSL v3 / 本体与 DAG / 事件与 SSE / 插件 DTO）+ `core/spi/` 7 大 Protocol 与注册熔断器，L1 52 条全绿
 - [x] **Milestone 1-B** ✅ 2026-12-01：`databot_seed` 确定性工厂（8,010 行 + `TRAP-01`~`TRAP-10`）+ 独立 Oracle `tests/fixtures/oracle_ground_truth.json`；Doris 16 表 / MySQL 3 表 / PG 11 表种子 + Gravitino 双 catalog 校验；L1 71 条 + 实库对账 6 条全绿
-- [ ] **Milestone 2-A**：`C3` 单趟 SQLGlot IR 编译器 + `C4` Gate 1/2 静态栅栏（攻克 `RT-04~08, 10, 11②, 12~14`）
-- [ ] **Milestone 2-B**：`C2` 因果 2-Stage 五步意图引擎 + 本体/枚举索引（攻克 `RT-01, 03, 09, 11①`）
+- [x] **Milestone 2-A** ✅ 2026-12-01：`C3` 单趟 SQLGlot IR 编译器（对称预聚合 CTE / `NOT EXISTS` / COALESCE / SCD2 半开区间 / 双期对齐 / 会计对账桥 / 加权 DAG / 半可加拦截 / 结构化 RLS / 四重物化剪枝 / 分级 k-匿名 HAVING）+ `C4` Gate 1/2 静态栅栏；L1 18 条编译器契约 + 12 组 SQL 快照 + Doris 实跑对账（RT-04~08、10、11②、13）全绿
+- [x] **Milestone 2-B** ✅ 2026-12-01：`C2` 因果 2-Stage 五步意图引擎（隔离指代继承 / 确定性企业日历 / 槽位规则 + LLM 严格 JSON Schema + 录制回放 / NEOR 枚举零幻觉链接 / 三态消歧门控 / 封闭 DSL 签发）；RT-01、03、09、11① 与旗舰两轮追问全绿
 - [ ] **Milestone 3**：`C5` QCRG 四级 CBO + 三键合一缓存 & SingleFlight + 1s 物理 `KILL QUERY` + Gate 4 & 三级凭证（攻克 `RT-02`）
 - [ ] **Milestone 4 (Stage A / Wave 1 交付)**：`C1` FastAPI 零信任网关 + Host FSM + 9 类 SSE + `[P3] ext_viz_trace`（**`RT-01`~`RT-14` 端到端全绿**）
 - [ ] **Milestone 5 (Stage B / Wave 2 交付)**：`[P1]` 记忆预热 + `[P4]` KPI 卡片 + `[P6]` 每日快照 + `[P7]` 步级纠偏与四眼审批（**`RT-01`~`RT-18` 18/18 全绿**）

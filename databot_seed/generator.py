@@ -27,8 +27,10 @@ from typing import Any
 
 RNG_SEED = 20261130
 
-SALES_NET_REVENUE_CENTS = 1_250_000_000      # 12,500,000.00
-MONETIZATION_NET_CENTS = 1_120_000_000       # 11,200,000.00
+SALES_NET_REVENUE_CENTS = 1_250_000_000      # 12,500,000.00 (2026-10)
+MONETIZATION_NET_CENTS = 1_120_000_000       # 11,200,000.00 (2026-10)
+SALES_NOV_NET_REVENUE_CENTS = 1_320_000_000  # 13,200,000.00 (2026-11，RT-05 销售真实数值)
+MONETIZATION_NOV_NET_CENTS = 1_080_000_000   # 10,800,000.00 (2026-11，RT-05 商业化真实数值)
 FINANCE_NET_CENTS = 980_000_000              # 9,800,000.00
 
 BRIDGE_COMPONENTS_CENTS = {
@@ -409,6 +411,59 @@ def _build_orders_and_inventory(rng: random.Random) -> tuple[list[dict[str, Any]
     return orders, inventory
 
 
+def _build_november_facts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """2026-11 销售/商业化事实（独立 RNG，绝不扰动 10 月陷阱数据序列）。
+
+    财务 2026-11 仍保持 audit_status='OPEN'（TRAP-05），因此三部门对比中只有财务为 DATA_NOT_READY。
+    """
+    rng = random.Random(RNG_SEED + 202611)
+    contracts: list[dict[str, Any]] = []
+    weights = [rng.random() + 0.2 for _ in range(100)]
+    cents_list = _split_exact(SALES_NOV_NET_REVENUE_CENTS, weights)
+    for i, cents in enumerate(cents_list):
+        customer_id = f"CUST_{i + 1:03d}"
+        sign_day = rng.randint(1, 30)
+        contracts.append(
+            {
+                "contract_id": f"CT_NOV_{i + 1:04d}",
+                "customer_id": customer_id,
+                "sign_date": f"2026-11-{sign_day:02d}",
+                "dt": f"2026-11-{sign_day:02d}",
+                "stat_month": "2026-11",
+                "signed_contract_amt_tax_incl": _yuan(cents),
+                "commercial_discount_amt": 0.0,
+                "canceled_refund_amt": 0.0,
+                "is_deleted": 0,
+                "order_env": "PROD",
+                "approval_status": "APPROVED",
+            }
+        )
+    weights = [rng.random() + 0.3 for _ in range(300)]
+    net_cents = _split_exact(MONETIZATION_NOV_NET_CENTS, weights)
+    billing: list[dict[str, Any]] = []
+    for i, net in enumerate(net_cents):
+        rebate = net // 40
+        share = net // 80
+        cash = net + rebate + share
+        day = rng.randint(1, 30)
+        billing.append(
+            {
+                "bill_id": f"BILL_NOV_{i + 1:05d}",
+                "advertiser_id": f"ADV_{i % 120 + 1:04d}",
+                "consume_date": f"2026-11-{day:02d}",
+                "dt": f"2026-11-{day:02d}",
+                "stat_month": "2026-11",
+                "cash_consume_amt": _yuan(cash),
+                "credit_consume_amt": 0.0,
+                "agency_rebate_amt": _yuan(rebate),
+                "traffic_channel_share_amt": _yuan(share),
+                "is_spam_traffic": 0,
+                "account_type": "NORMAL",
+            }
+        )
+    return contracts, billing
+
+
 # --------------------------------------------------------------------------
 # 汇总入口
 # --------------------------------------------------------------------------
@@ -422,6 +477,7 @@ def build_dataset(seed: int = RNG_SEED) -> Dataset:
     finance_rev, finance_bridge = _build_finance(rng)
     merchant_tables = _build_merchant_domain(rng)
     orders, inventory = _build_orders_and_inventory(rng)
+    nov_contracts, nov_billing = _build_november_facts()
 
     complaints: list[dict[str, Any]] = []
     for i in range(500):
@@ -453,9 +509,9 @@ def build_dataset(seed: int = RNG_SEED) -> Dataset:
 
     tables: dict[str, list[dict[str, Any]]] = {
         "dim_enterprise_customer_scd2": customers,
-        "dws_sales_contract_daily": contracts,
+        "dws_sales_contract_daily": contracts + nov_contracts,
         "dwd_contract_payment_di": payments,
-        "dws_ad_billing_consume_d": monetization,
+        "dws_ad_billing_consume_d": monetization + nov_billing,
         "ads_fin_recognized_revenue_m": finance_rev,
         "ads_fin_revenue_bridge_m": finance_bridge,
         "dwd_trade_order_detail_di": orders,
