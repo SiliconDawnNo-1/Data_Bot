@@ -1,0 +1,259 @@
+# ============================================================================
+# Data_Bot 全局唯一护栏、车道阈值、SLA、预算与降级配置真源 (Single Source of Truth)
+# 依据: ADR-0002 (P0-3/5/6/11, P1-1/3/4/6/7/8) + ADR-0003 (Sec 0/7/8/9)
+# 约束: 严禁在代码或子文档中硬编码或另起炉灶定义冲突阈值，所有模块必须加载本文件
+# ============================================================================
+
+schema_version: "3.0"
+effective_date: "2026-11-30"
+
+# 1. 全局安全与版本复合键规范 (Three-Key Composite Safety Formula)
+security_keys:
+  rls_scope_hash_algo: "sha256(canonical_json_sorted_keys_and_arrays(rls_org_scope))"
+  safe_result_key_components:
+    - "tenant_id"
+    - "canonical_dsl_hash"
+    - "rls_scope_hash"
+    - "sensitivity_clearance"
+    - "metric_spec_hash"
+    - "data_watermark"
+    - "engine_id"
+  forbid_cross_user_llm_batching: true
+  forbid_blind_thread_sticky: true
+  require_blackboard_inheritance_match:
+    - "user_id"
+    - "rls_scope_hash"
+  spill_store:
+    backend: "ENCRYPTED_OBJECT_STORE"
+    require_post_masking_only: true
+    ttl_minutes: 15
+    require_hmac_binding: ["trace_id", "user_id"]
+
+# 2. 四级 CBO 路由车道、资源隔离与分级 SLA (彻底消除 12s 全局 SLA 错杀冲突)
+lanes:
+  L0_CACHE_KV:
+    description: "RLS-Safe 语义缓存、预计算 KPI 卡片、每日快照、主键/RowKey 精确点查"
+    p95_target_ms: 200
+    kpi_card_p95_target_ms: 100
+    daily_snapshot_p95_target_ms: 120
+    hard_timeout_ms: 2000
+    max_qps: 500
+    max_llm_calls: 0
+
+  L1_FAST_OLAP:
+    description: "标准认证指标在线秒级查询 (主力引擎: Apache Doris; v1 本地默认 ClickHouse/Doris)"
+    max_scan_rows: 50000000          # 5,000 万行
+    max_scan_bytes_gb: 5.0           # 5 GB
+    estimated_latency_max_sec: 3
+    doris_workload_group: "wg_agent_fast"
+    doris_cpu_share_pct: 30
+    exec_mem_limit_gb: 4
+    engine_query_timeout_ms: 15000
+    global_sla_timeout_ms: 15000
+    p95_local_target_ms: 3500
+    p95_prod_target_ms: 2500
+    max_qps: 50
+    max_llm_calls: 2                 # 2-Stage Grounded Parsing 上限
+
+  L2_HEAVY_FEDERATED:
+    description: "中度跨层查询、复杂下钻及 Phase 3+ 受控跨源联邦"
+    max_scan_rows: 1000000000        # 10 亿行
+    max_scan_bytes_gb: 50.0          # 50 GB
+    estimated_latency_max_sec: 60
+    doris_workload_group: "wg_agent_heavy"
+    doris_cpu_share_pct: 20
+    exec_mem_limit_gb: 16
+    engine_query_timeout_ms: 60000
+    global_sla_timeout_ms: 60000
+    max_concurrent_global: 8
+    max_concurrent_per_dept: 3
+    max_llm_calls: 3
+    approx_distinct_policy:
+      allowed_for_precision_finance: false
+      allowed_for_exploratory_marketing: true
+
+  L2_RCA_SKILL:
+    description: "数据团队认证引导式 Skill 剧本与并行维度归因"
+    max_subqueries: 12
+    subqueries_charged_to_user_slots: true
+    # 关键并发语义: 12 条子查询由用户级信号量按 user_max_concurrent_slots(默认2) 排队限流执行，
+    # 严禁在 sys_user_quota_ledger 一次性预占 12 槽位导致与单用户上限 2 死锁
+    in_flight_concurrency_capped_by_user_slots: true
+    v1_local_deadline_ms: 15000
+    prod_hard_timeout_ms: 30000
+    sandbox_timeout_ms: 3000
+    sandbox_network_disabled: true
+    sandbox_whitelist_functions:
+      - "adtributor_surprise"
+      - "mix_vs_rate_shift"
+      - "cohort_curve_drift"
+      - "waterfall_bridge"
+    max_llm_calls: 2                 # 槽位/路由 + 最终商业叙述 (零 LLM 口算!)
+
+  L3_ASYNC_BATCH:
+    description: "超阈值离线批处理 (严禁同步直跑，强制熔断转 Spark/Kyuubi 异步队列)"
+    trigger_scan_rows_gt: 1000000000
+    trigger_scan_bytes_gb_gt: 50.0
+    trigger_est_latency_sec_gt: 60
+    sync_execution_forbidden: true
+    spark_yarn_queue: "root.data_agent.adhoc"
+    max_cluster_capacity_pct: 15
+    authz_mode: "KERBEROS_RANGER_PASSTHROUGH"
+
+# 3. 确定性有界环路、取消句柄与 CBO 预算
+loop_and_budget_caps:
+  max_clarify_turns: 2
+  max_ast_repair_retry: 1
+  max_gate4_backtrack: 0             # 严禁 Gate 4 0 行触发隐藏回溯重查死循环
+  user_max_concurrent_slots: 2
+  hitl_ticket_dedup_window_hours: 24
+  hitl_first_response_sla_minutes: 15
+  cbo_estimation:
+    primary_mode: "IN_MEMORY_STATS_FAST_PATH"
+    explain_gray_zone_enabled: true
+    explain_gray_zone_timeout_ms: 200
+    explain_max_qps: 20
+  cancellation:
+    propagate_trace_id_as_query_id: true
+    mandatory_physical_kill_query: true
+    kill_ack_sla_ms: 1000
+    singleflight_refcount_cancel: true
+
+# 4. 三态口径消歧与门控参数
+disambiguation:
+  w1_dept_match: 5.0
+  w2_explicit_domain: 10.0
+  w3_dim_cooccurrence: 2.0
+  auto_lock_min_delta: 3.0
+  forbid_w1_autolock_on_company_wide: true
+  forbid_prev_turn_domain_sticky_in_w3: true
+  allow_executive_default_domain_preference: true
+
+# 5. 物化剪枝四重门禁与可加性规则
+materialization_pruning:
+  mandatory_gates:
+    - "spec_hash_eq"
+    - "additivity_compatible"
+    - "watermark_ok"
+    - "dqc_status_eq_PASSED"
+  forbid_cross_grain_rollup_aggs:
+    - "COUNT_DISTINCT"
+    - "AVG"
+    - "RATIO"
+    - "PERCENTILE"
+  on_gate_miss: "MV_PRUNE_FALLBACK"
+
+# 6. 四维权限、隐私防推理与脱敏护栏 (彻底废除不可实现的相邻会话 Bitmap 差集)
+privacy_and_authz:
+  online_authz_mode: "SERVICE_ACCOUNT_POOL_PLUS_SUBQUERY_STRUCTURED_RLS"
+  forbid_outer_where_right_table_rls: true   # 严禁破坏 LEFT JOIN 语义
+  policy_conflict_resolution: "DENY_OVERRIDES_THEN_PRIORITY_ASC"
+  default_min_k_anonymity: 5                 # L2 敏感聚合默认最小样本基数
+  high_sensitivity_min_k_anonymity: 10       # L3/L4 薪酬/佣金/底价最小样本基数
+  dominance_top1_max_ratio: 0.80             # Top-1 实体贡献 > 80% 自动抑制
+  require_safe_slice_whitelist_for_l3_l4: true
+  session_bitmap_differencing_removed: true
+
+# 7. 异构引擎物理红线与资源治理 (Phase 1-2 Doris 单主力; Phase 3+ 按需扩展)
+engine_redlines:
+  doris:
+    role: "PHASE_1_2_PRIMARY_ONLINE_ENGINE"
+    enable_spill_to_disk: true
+    isolate_mow_write_and_read_resource_tags: true
+    backpressure_cpu_threshold_pct: 80
+    backpressure_l1_scale_factor: 0.50
+    prewarm_pause_cpu_threshold_pct: 60
+    mv_rewrite_miss_circuit_breaker: true
+    max_managed_mv_per_base_table: 10
+    mv_zero_hit_gc_days: 30
+    require_mv_preserve_rls_columns: true
+    forbid_async_mv_on_mysql_jdbc: true
+  clickhouse:
+    role: "V1_LOCAL_ARM64_DEFAULT_AND_PHASE_3_WIDE_TABLE"
+    max_join_tables: 2
+    forbid_join_use_nulls_global_override: true
+  mysql:
+    role: "OLTP_POINT_LOOKUP_ONLY"
+    read_replica_only: true
+    max_scan_rows: 100000
+    forbid_analytics_groupby: true
+    forbid_multi_table_large_join: true
+  hbase:
+    role: "PHASE_3_KV_PROFILE_POINT_LOOKUP"
+    require_rowkey_encoder_spec: true
+    max_batch_get_size: 1000
+    max_concurrent_batches: 4
+    forbid_full_table_scan: true
+  nebulagraph:
+    role: "PHASE_3_BOUNDED_ANCHOR_GRAPH_ONLY"
+    require_tag_qualified_properties: true
+    require_self_loop_exclusion: true
+    max_hop: 3
+    max_expanded_edges: 10000
+    forbid_anchorless_full_graph_scan: true
+    monthly_risk_feature_mode: "OFFLINE_SPARK_GRAPHFRAMES_TO_DORIS_DWS"
+
+# 8. 枚举值索引与 Phase 3+ 跨引擎联邦 ID 集合三档协议
+value_linking_and_federation:
+  value_index_default_enabled: false         # P1-7: 严禁默认对千万级维表开索引
+  redis_value_index_max_cardinality: 50000
+  high_cardinality_lookup_mode: "RLS_SCOPED_ON_DEMAND_PREFIX_QUERY"
+  federation_id_tiers:
+    tier1_inline_in_max: 1000
+    tier2_arrow_flight_temp_table_max: 50000
+    tier3_over_50k_action: "REJECT_NARROW_OR_OFFLOAD_L3"
+  federation_partial_failure_policy:
+    denominator_or_risk_list: "FAIL_CLOSED_ABSTAIN"
+    optional_drill_dimension: "DELIVER_PARTIAL_WITH_RECEIPT_FLAG"
+
+# 9. 准确率验收与数值对账容差 (可证伪统计口径)
+verification_and_accuracy:
+  tier_a_target_wilson_95_lower_bound: 0.95
+  tier_a_sprint_target_range: [0.97, 0.985]
+  expected_clarify_or_abstain_budget_range: [0.05, 0.15]
+  gate3_backtrans_max_summary_tokens: 400
+  gate4_cold_start_min_history_points: 30
+  reconciliation_bridge_max_residual_ratio: 0.001
+  numeric_tolerances:
+    integer_count: "EXACT_EQUAL"
+    currency_amount_rel: 1.0e-6
+    ratio_and_attribution_abs: 1.0e-4
+    null_equals_zero_forbidden: true
+
+# 10. 全局组件故障降级矩阵 (零静默降级: 全部写入 lineage_receipt.degradations[])
+degradation_matrix:
+  - fault_type: "REDIS_UNAVAILABLE"
+    impact: "L0 缓存与 SingleFlight 不可用"
+    action: "直连主力 OLAP 并开启进程内局部限流；记忆/预热插件自动 FAIL_OPEN"
+    receipt_code: "CACHE_AND_SF_BYPASSED"
+    alert_severity: "P1"
+  - fault_type: "GRAVITINO_UNAVAILABLE"
+    impact: "实时物理元数据与水位不可拉取"
+    action: "回退控制面 PG 只读快照与本地元数据缓存；禁止发布新指标变更"
+    receipt_code: "META_STALE_SNAPSHOT"
+    alert_severity: "P1"
+  - fault_type: "LLM_PROVIDER_503_OR_TIMEOUT"
+    impact: "自然语言冷查不可用"
+    action: "KPI 卡片 (场景 4A)、每日快照 (场景 5) 与 L0 缓存 100% 正常可用；冷查返回可重试引导提示，严禁 500"
+    receipt_code: "LLM_DEGRADED_PRECOMPUTED_ONLY"
+    alert_severity: "P1"
+  - fault_type: "DORIS_ASYNC_MV_REWRITE_MISS"
+    impact: "透明改写失效可能击穿回扫原始 DWD"
+    action: "触发改写熔断，重走 CBO 检查；若超 L1 阈值则拦截转 L3 或引导缩窗"
+    receipt_code: "MV_PRUNE_FALLBACK"
+    alert_severity: "P2"
+  - fault_type: "PARTITION_OR_FINANCE_PERIOD_NOT_READY"
+    impact: "最新分区未就绪或财务未锁账"
+    action: "独立返回 DATA_NOT_READY / PARTIAL_NOT_READY 且数值严格为 NULL，严禁补 0"
+    receipt_code: "DATA_NOT_READY"
+    alert_severity: "P2"
+  - fault_type: "OLAP_QUERY_TIMEOUT_OR_USER_CANCEL"
+    impact: "查询超时或用户中止"
+    action: "立即下发物理 KILL QUERY <trace_id>，释放槽位，写 TIMEOUT / CANCELLED 终态"
+    receipt_code: "EXECUTION_ABORTED"
+    alert_severity: "P2"
+  - fault_type: "ENHANCEMENT_PLUGIN_FAULT"
+    impact: "单个外围增强插件超时或异常"
+    action: "严格按 config/feature_flags.yaml 中 failure_policy 隔离降级，核心主干零阻断"
+    receipt_code: "PLUGIN_DEGRADED"
+    alert_severity: "P2"

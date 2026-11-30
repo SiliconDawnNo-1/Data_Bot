@@ -1,0 +1,148 @@
+# ============================================================================
+# Data_Bot 可插拔增强环 Feature Flags、运行时 Profile 与灰度波次真源
+# 依据: ADR-0003 (Sec 0 / Sec 7 / Sec 8 / Appendix) + ADR-0002 (Sec 4.2)
+# 铁律: 关闭全部 7 个扩展开关时，Core Kernel 主干 100% 独立稳定运行
+# ============================================================================
+
+schema_version: "3.0"
+
+# 1. 运行时部署 Profile 定义
+runtime_profiles:
+  local_lite:
+    description: "v1 ARM64 Mac / 单机 OrbStack 日常开发默认配置 (~4.3 GB RAM)"
+    olap_engine: "clickhouse_24_8"
+    enable_dsh_gateway_shell: false
+    kv_adapter: "RedisHashKvAdapter"
+    graph_adapter: "PgAdjacencyGraphAdapter"
+    scheduler_adapter: "PgCronSchedulerAdapter"
+  local_doris:
+    description: "v1 x86_64 / CI 全真 Doris 方言、Workload Group 与 Async MV 验证配置 (~7.3 GB RAM)"
+    olap_engine: "doris_fe_be_single"
+    enable_dsh_gateway_shell: false
+    kv_adapter: "RedisHashKvAdapter"
+    graph_adapter: "PgAdjacencyGraphAdapter"
+    scheduler_adapter: "PgCronSchedulerAdapter"
+  with_dsh:
+    description: "可选挂载 Node 22 deepseek-harness 极薄 IM/Web 接入壳 (先经 3 日 Spike 验证)"
+    enable_dsh_gateway_shell: true
+    forbid_dsh_semantic_routing: true
+    forbid_dsh_cross_user_batching: true
+  prod_doris_first:
+    description: "Phase 1-2 生产单主力引擎配置 (Apache Doris 集群 + PG 16 + Redis 7 + Gravitino 1.0)"
+    olap_engine: "doris_prod_cluster"
+    enable_dsh_gateway_shell: false
+
+# 2. 核心意图面开放门控 (v1 精做 4 类，其余显式 OUT_OF_SCOPE_GUIDED)
+intent_surface:
+  v1_enabled_intents:
+    - "METRIC_QUERY"
+    - "MULTI_DIM_DRILL_DOWN"
+    - "WHAT_IF_WEIGHT_SIMULATION"
+    - "GUIDED_DISCOVERY"
+  phase2_plus_intents:
+    - "CROSS_DEPT_RECONCILIATION"
+    - "ANOMALY_ROOT_CAUSE"
+  phase3_plus_intents:
+    - "FUNNEL_CONVERSION"
+    - "ENTITY_360_PROFILE"
+    - "GRAPH_RELATION_PENETRATION"
+    - "PIPELINE_ASSET_SUBSCRIPTION"
+    - "METADATA_LINEAGE_QA"
+  allow_silent_fallback_to_raw_sql: false    # 绝对禁止静默降级裸 SQL
+
+# 3. 七大可插拔增强插件配置 (Core Kernel -> SPI Protocol -> Extensions)
+extensions:
+  ext_viz_trace:
+    plugin_id: "P3"
+    spi_protocol: "VizCompiler"
+    wave: 1
+    enabled: true
+    mount_points: ["Hook_FSMTransition", "Hook_PreDeliver"]
+    timeout_ms: 100
+    failure_policy: "FAIL_OPEN"
+    degradation_code: "VIZ_FALLBACK_TABLE_ONLY"
+
+  ext_user_memory:
+    plugin_id: "P1"
+    spi_protocol: "MemoryProvider"
+    wave: 2
+    enabled: false                           # Wave 2 开启
+    mount_points: ["Hook_PreStep1", "Event_QueryExecuted", "Event_PartitionReady", "Event_UserSecurityContextChanged"]
+    timeout_ms: 50
+    failure_policy: "FAIL_OPEN"
+    degradation_code: "MEMORY_SKIPPED"
+    limits:
+      max_context_pack_tokens: 400
+      half_life_days: 14
+      watch_template_min_hits_14d: 3
+      prewarm_max_templates_per_user: 5
+      prewarm_global_concurrency: 2
+      prewarm_pause_olap_cpu_pct: 60
+
+  ext_kpi_launchpad:
+    plugin_id: "P4"
+    spi_protocol: "KpiLaunchpadService"
+    wave: 2
+    enabled: false                           # Wave 2 开启
+    mount_points: ["REST_KpiCards", "Event_PartitionReady", "Event_OntologyOrRuleChanged"]
+    timeout_ms: 100
+    failure_policy: "ISOLATED"
+    degradation_code: "KPI_CARD_STALE_PROMPT_REFRESH"
+
+  ext_kpi_scheduler:
+    plugin_id: "P6"
+    spi_protocol: "SnapshotScheduler"
+    wave: 2
+    enabled: false                           # Wave 2 开启
+    mount_points: ["AsyncWorker_Scheduler", "Event_PartitionReady", "Event_UserSecurityContextChanged"]
+    timeout_ms: 0                            # 异步作业
+    failure_policy: "ASYNC_ISOLATED"
+    degradation_code: "SCHEDULER_JOB_RETRYING"
+    limits:
+      max_backfill_days: 30
+      require_compute_and_read_rls_recheck: true
+
+  ext_correction_gov:
+    plugin_id: "P7"
+    spi_protocol: "CorrectionApprover"
+    wave: 2
+    enabled: false                           # Wave 2 开启
+    mount_points: ["Hook_PreStep3", "REST_CorrectionsAndApprovals"]
+    timeout_ms: 50
+    failure_policy_read: "FAIL_OPEN"
+    failure_policy_write: "FAIL_CLOSED"      # 安全边界校验故障一律拒写
+    degradation_code: "PERSONAL_CORRECTIONS_SKIPPED"
+    governance:
+      require_four_eyes_for_team_global: true
+      require_golden_regression_and_shadow_diff: true
+
+  ext_guided_skills:
+    plugin_id: "P2"
+    spi_protocol: "SkillRegistry"
+    wave: 3
+    enabled: false                           # Wave 3 开启 (v1 Stage A 可单独开单测)
+    mount_points: ["Hook_PostStep2"]
+    timeout_ms: 150                          # 路由超时
+    failure_policy: "FAIL_OPEN"
+    degradation_code: "SKILL_ROUTING_FALLBACK_CORE"
+    limits:
+      match_min_score: 0.75
+      max_subqueries: 12
+      max_llm_calls: 2
+
+  ext_proactive_insights:
+    plugin_id: "P5"
+    spi_protocol: "InsightClusterer"
+    wave: 3
+    enabled: false                           # Wave 3 开启
+    mount_points: ["AsyncWorker_Clustering", "Event_QueryExecuted", "Event_KpiSnapshotMaterialized"]
+    timeout_ms: 0                            # 纯异步
+    failure_policy: "ASYNC_ISOLATED"
+    degradation_code: "INSIGHTS_ASYNC_DLQ"
+    anti_fatigue:
+      min_history_points: 30
+      max_p_value: 0.01
+      require_deterministic_rca: true
+      max_daily_digest_per_user: 1
+      max_weekly_push_per_user: 3
+      dedup_same_root_hours: 72

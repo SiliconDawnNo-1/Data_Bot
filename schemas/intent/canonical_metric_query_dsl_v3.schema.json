@@ -1,0 +1,1148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://databot.enterprise.internal/schemas/intent/canonical_metric_query_dsl_v3.json",
+  "title": "EnterpriseDataAgentIntentPipelineContractsV3",
+  "description": "Data_Bot v3.0 唯一意图识别与语义执行契约（替代 v2，解决 ADR-0002 P0-7/8/11/13 与 ADR-0003 引导式交互需求）。采用封闭 Schema（additionalProperties: false）、因果 2-Stage Grounded Parsing、Step 5 判别联合体（Discriminated Union）与跨步引用闭包。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "trace_id",
+    "user_security_context",
+    "step1_temporal_coref",
+    "step2_intent_slots",
+    "step3_ontology_grounding",
+    "step4_disambiguation_gate",
+    "step5_canonical_dsl"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "3.0"
+    },
+    "trace_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 64,
+      "description": "全局唯一请求追踪 ID，透传为底层引擎 query_id 以支持物理 KILL QUERY 取消"
+    },
+    "user_security_context": {
+      "$ref": "#/$defs/UserSecurityContext"
+    },
+    "step1_temporal_coref": {
+      "$ref": "#/$defs/Step1TemporalCoref"
+    },
+    "step2_intent_slots": {
+      "$ref": "#/$defs/Step2IntentSlots"
+    },
+    "step3_ontology_grounding": {
+      "$ref": "#/$defs/Step3OntologyGrounding"
+    },
+    "step4_disambiguation_gate": {
+      "$ref": "#/$defs/Step4DisambiguationGate"
+    },
+    "step5_canonical_dsl": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/CanonicalQueryPlan" }
+      ],
+      "description": "Step 5: 唯一可进入单趟 SQLGlot IR 编译器的强类型判别联合体计划；当且仅当 gate_decision == AUTO_LOCKED 时非空，且全部字段只能引用 Step 1 / Step 3 验证产出 ID"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "gate_decision": { "const": "AUTO_LOCKED" }
+            },
+            "required": ["gate_decision"]
+          }
+        },
+        "required": ["step4_disambiguation_gate"]
+      },
+      "then": {
+        "properties": {
+          "step5_canonical_dsl": {
+            "$ref": "#/$defs/CanonicalQueryPlan"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "step5_canonical_dsl": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "gate_decision": { "const": "REQUIRE_USER_CLARIFICATION" }
+            },
+            "required": ["gate_decision"]
+          }
+        },
+        "required": ["step4_disambiguation_gate"]
+      },
+      "then": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "clarification_card_payload": { "$ref": "#/$defs/ClarificationCardPayload" }
+            },
+            "required": ["clarification_card_payload"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "gate_decision": { "const": "GUIDED_SKILL_HANDOFF" }
+            },
+            "required": ["gate_decision"]
+          }
+        },
+        "required": ["step4_disambiguation_gate"]
+      },
+      "then": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "skill_handoff_payload": { "$ref": "#/$defs/SkillHandoffPayload" }
+            },
+            "required": ["skill_handoff_payload"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "gate_decision": {
+                "enum": ["OUT_OF_SCOPE_GUIDED", "HARD_REJECT_GRAIN_MISMATCH", "HARD_REJECT_PERMISSION"]
+              }
+            },
+            "required": ["gate_decision"]
+          }
+        },
+        "required": ["step4_disambiguation_gate"]
+      },
+      "then": {
+        "properties": {
+          "step4_disambiguation_gate": {
+            "properties": {
+              "guided_fallback_payload": { "$ref": "#/$defs/GuidedFallbackPayload" }
+            },
+            "required": ["guided_fallback_payload"]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "DomainId": {
+      "type": "string",
+      "enum": [
+        "sales",
+        "monetization",
+        "finance",
+        "supply_chain",
+        "growth",
+        "risk_control",
+        "ops",
+        "executive_cross_domain"
+      ]
+    },
+    "MetricUri": {
+      "type": "string",
+      "pattern": "^metric://(sales|monetization|finance|supply_chain|growth|risk_control|ops|executive_cross_domain)/[a-z0-9_]+@v[1-9][0-9]*$"
+    },
+    "DimUri": {
+      "type": "string",
+      "pattern": "^dim://(sales|monetization|finance|supply_chain|growth|risk_control|ops|executive_cross_domain)/[a-z0-9_]+$",
+      "description": "统一维度与业务客群 URI（全面废除 dim_filter:// 命名冲突，域前缀严格锁定 DomainId 枚举）"
+    },
+    "EntityUri": {
+      "type": "string",
+      "pattern": "^entity://[a-z0-9_]+/[a-z0-9_]+$"
+    },
+    "SkillUri": {
+      "type": "string",
+      "pattern": "^skill://[a-z0-9_]+/[a-z0-9_]+@v[1-9][0-9]*$"
+    },
+    "BridgeUri": {
+      "type": "string",
+      "pattern": "^bridge://[a-z0-9_]+/[a-z0-9_]+@v[1-9][0-9]*$"
+    },
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "TimeGrain": {
+      "type": "string",
+      "enum": ["MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]
+    },
+    "CalendarType": {
+      "type": "string",
+      "enum": ["NATURAL_CALENDAR", "FISCAL_CALENDAR", "PROMOTION_WINDOW"]
+    },
+    "ComparisonOffset": {
+      "type": "string",
+      "enum": ["NONE", "YOY", "MOM", "WOW", "DOD"]
+    },
+    "IntentType": {
+      "type": "string",
+      "enum": [
+        "METRIC_QUERY",
+        "MULTI_DIM_DRILL_DOWN",
+        "WHAT_IF_WEIGHT_SIMULATION",
+        "GUIDED_DISCOVERY",
+        "CROSS_DEPT_RECONCILIATION",
+        "ANOMALY_ROOT_CAUSE",
+        "FUNNEL_CONVERSION",
+        "ENTITY_360_PROFILE",
+        "GRAPH_RELATION_PENETRATION",
+        "PIPELINE_ASSET_SUBSCRIPTION",
+        "METADATA_LINEAGE_QA",
+        "OUT_OF_SCOPE"
+      ]
+    },
+    "ScalarOrArrayValue": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "number" },
+              { "type": "boolean" }
+            ]
+          }
+        }
+      ]
+    },
+    "RlsOrgScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "封闭结构化行级权限范围（严禁自由键与隐式字符串通配符；全区权限必须显式声明 scope_mode='ALL'，避免 IN ('ALL') 静默返回 0 行）",
+      "required": ["scope_mode"],
+      "properties": {
+        "scope_mode": {
+          "type": "string",
+          "enum": ["ALL", "SCOPED"]
+        },
+        "region_codes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "team_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "org_unit_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "merchant_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "legal_entity_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "UserSecurityContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "由服务端 IAM/SSO 鉴权网关组装的不可篡改安全上下文（严禁信任客户端透传）",
+      "required": [
+        "tenant_id",
+        "user_id",
+        "primary_dept_id",
+        "primary_domain_id",
+        "sensitivity_clearance",
+        "rls_org_scope",
+        "rls_scope_hash"
+      ],
+      "properties": {
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "user_id": { "type": "string", "minLength": 1 },
+        "primary_dept_id": { "type": "string", "minLength": 1 },
+        "primary_domain_id": { "$ref": "#/$defs/DomainId" },
+        "secondary_domains": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DomainId" }
+        },
+        "default_domain_override": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/DomainId" }
+          ],
+          "description": "个人记忆中显式配置的高管默认主口径偏好（仅作软先验，可一键覆盖）"
+        },
+        "sensitivity_clearance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "rls_org_scope": { "$ref": "#/$defs/RlsOrgScope" },
+        "rls_scope_hash": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "TimeAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "anchor_id",
+        "raw_phrase",
+        "start_date",
+        "end_date",
+        "grain",
+        "calendar_type",
+        "comparison_offset",
+        "mtd_aligned",
+        "is_default_applied"
+      ],
+      "properties": {
+        "anchor_id": { "type": "string", "pattern": "^ta_[0-9]+$" },
+        "raw_phrase": { "type": "string" },
+        "start_date": { "type": "string", "format": "date" },
+        "end_date": { "type": "string", "format": "date" },
+        "grain": { "$ref": "#/$defs/TimeGrain" },
+        "calendar_type": { "$ref": "#/$defs/CalendarType" },
+        "comparison_offset": { "$ref": "#/$defs/ComparisonOffset" },
+        "mtd_aligned": {
+          "type": "boolean",
+          "description": "月中查环比/同比时是否按当月已过天数对齐（防 MTD vs 整月假暴跌）"
+        },
+        "is_default_applied": {
+          "type": "boolean",
+          "description": "是否因用户省略时间窗而套用了指标 default_time_window（POLA 原则：直接出数并配胶囊切换）"
+        }
+      }
+    },
+    "Step1TemporalCoref": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Step 1 (Stage A): 安全隔离指代消解 + 确定性企业日历引擎归一化（验收: 日历 Exact Match = 100%）",
+      "required": [
+        "raw_query",
+        "rewritten_query",
+        "is_follow_up",
+        "inheritance_security_verified",
+        "time_anchors"
+      ],
+      "properties": {
+        "raw_query": { "type": "string", "minLength": 1 },
+        "rewritten_query": { "type": "string", "minLength": 1 },
+        "is_follow_up": { "type": "boolean" },
+        "inherited_from_trace_id": { "type": ["string", "null"] },
+        "inheritance_security_verified": {
+          "type": "boolean",
+          "description": "强制校验 prev.user_id == curr.user_id AND prev.rls_scope_hash == curr.rls_scope_hash；为 false 时 Schema 硬约束禁止携带任何继承 trace_id 或历史实体"
+        },
+        "resolved_entities_from_history": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "time_anchors": {
+          "type": "array",
+          "minItems": 0,
+          "description": "OUT_OF_SCOPE / GUIDED_DISCOVERY 允许为空数组；进入 Step 5 执行计划时由 per_metric_time (minItems: 1) 强校验",
+          "items": { "$ref": "#/$defs/TimeAnchor" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "inheritance_security_verified": { "const": false }
+            },
+            "required": ["inheritance_security_verified"]
+          },
+          "then": {
+            "properties": {
+              "inherited_from_trace_id": { "type": "null" },
+              "resolved_entities_from_history": { "type": "array", "maxItems": 0 }
+            }
+          }
+        }
+      ]
+    },
+    "Step2IntentSlots": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Step 2 (Stage A): 意图分类与语法槽位抽取（因果约束：此处只抽自然语言短语，严禁在 Step 3 检索 DAG 前臆造内部权重键）",
+      "required": [
+        "primary_intent",
+        "secondary_intents",
+        "domain_intent",
+        "explicit_domain_hint",
+        "raw_metric_mentions",
+        "raw_dimension_mentions",
+        "raw_segment_mentions",
+        "raw_filter_mentions",
+        "raw_having_mentions"
+      ],
+      "properties": {
+        "primary_intent": { "$ref": "#/$defs/IntentType" },
+        "secondary_intents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/IntentType" },
+          "description": "支持复合意图（如 METRIC_QUERY + WHAT_IF_WEIGHT_SIMULATION）"
+        },
+        "domain_intent": {
+          "type": "string",
+          "enum": ["SINGLE_DOMAIN", "COMPANY_WIDE", "MULTI_DOMAIN_COMPARE", "EXPLICIT_DOMAIN"],
+          "description": "当为 COMPANY_WIDE 时禁止单域 w1 单独触发 AUTO_LOCK（防 P0-11 锁死）"
+        },
+        "explicit_domain_hint": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/DomainId" }
+          ]
+        },
+        "raw_metric_mentions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "raw_dimension_mentions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "raw_segment_mentions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "raw_filter_mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field_hint", "operator", "raw_value"],
+            "properties": {
+              "field_hint": { "type": "string" },
+              "operator": {
+                "type": "string",
+                "enum": ["EQ", "NEQ", "IN", "NOT_IN", "GT", "GTE", "LT", "LTE", "BETWEEN", "IS_NULL", "IS_NOT_NULL", "NOT_EXISTS"]
+              },
+              "raw_value": { "$ref": "#/$defs/ScalarOrArrayValue" },
+              "logical_group_hint": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "raw_having_mentions": {
+          "type": "array",
+          "description": "针对计算指标的阈值过滤或反事实比较（如'健康分跌破及格线'）",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["metric_hint", "operator", "raw_threshold_phrase", "is_defined_numeric_literal"],
+            "properties": {
+              "metric_hint": { "type": "string" },
+              "operator": {
+                "type": "string",
+                "enum": ["GT", "GTE", "LT", "LTE", "EQ", "NEQ", "DROP_BELOW", "RISE_ABOVE"]
+              },
+              "raw_threshold_phrase": { "type": "string" },
+              "is_defined_numeric_literal": {
+                "type": "boolean",
+                "description": "若为 false（如未定义常量'及格线'），Step 4 必须触发澄清，严禁 LLM 自行幻觉猜测 60"
+              },
+              "numeric_literal": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "raw_weight_adjustments": {
+          "type": "array",
+          "description": "自然语言权重调整短语（须待 Step 3 检索目标 DAG 权重枚举后再绑定真实 weight_code）",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target_submetric_phrase", "target_value"],
+            "properties": {
+              "target_submetric_phrase": { "type": "string" },
+              "target_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+            }
+          }
+        }
+      }
+    },
+    "Step3OntologyGrounding": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Step 3 (Stage B): 确定性本体召回（带域/MLS 过滤与负证据）+ 枚举链接 + 条件式 Call 2 精绑",
+      "required": [
+        "metric_candidates",
+        "bound_dimensions",
+        "bound_segments",
+        "bound_filters",
+        "bound_weight_overrides",
+        "applied_memory_item_ids",
+        "applied_correction_rule_ids"
+      ],
+      "properties": {
+        "metric_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "candidate_id",
+              "raw_mention",
+              "metric_uri",
+              "metric_spec_hash",
+              "domain_id",
+              "prior_score",
+              "score_breakdown",
+              "negative_evidence"
+            ],
+            "properties": {
+              "candidate_id": { "type": "string", "pattern": "^mc_[0-9]+$" },
+              "raw_mention": { "type": "string" },
+              "metric_uri": { "$ref": "#/$defs/MetricUri" },
+              "metric_spec_hash": { "$ref": "#/$defs/Sha256Hex" },
+              "domain_id": { "$ref": "#/$defs/DomainId" },
+              "prior_score": { "type": "number" },
+              "score_breakdown": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["w1_dept_match", "w2_explicit_hint", "w3_dim_cooccurrence", "mls_permission_allowed"],
+                "properties": {
+                  "w1_dept_match": { "type": "number" },
+                  "w2_explicit_hint": { "type": "number" },
+                  "w3_dim_cooccurrence": {
+                    "type": "number",
+                    "description": "仅计本轮维度实体共现率，严禁混入上一轮域/表粘性"
+                  },
+                  "mls_permission_allowed": { "type": "boolean" }
+                }
+              },
+              "negative_evidence": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "排除他域候选的显式负证据说明"
+              }
+            }
+          }
+        },
+        "bound_dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dim_binding_id", "raw_mention", "dim_uri", "domain_id", "temporal_join_mode"],
+            "properties": {
+              "dim_binding_id": { "type": "string", "pattern": "^db_[0-9]+$" },
+              "raw_mention": { "type": "string" },
+              "dim_uri": { "$ref": "#/$defs/DimUri" },
+              "domain_id": { "$ref": "#/$defs/DomainId" },
+              "temporal_join_mode": { "type": "string", "enum": ["AS_IS", "AS_WAS"] }
+            }
+          }
+        },
+        "bound_segments": {
+          "type": "array",
+          "description": "一等业务客群切片绑定（强制统一 dim:// 与声明快照对齐策略）",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["segment_binding_id", "raw_mention", "dim_uri", "domain_id", "snapshot_alignment_policy"],
+            "properties": {
+              "segment_binding_id": { "type": "string", "pattern": "^sb_[0-9]+$" },
+              "raw_mention": { "type": "string" },
+              "dim_uri": { "$ref": "#/$defs/DimUri" },
+              "domain_id": { "$ref": "#/$defs/DomainId" },
+              "snapshot_alignment_policy": {
+                "type": "string",
+                "enum": ["AS_WAS_SCD2_HALF_OPEN", "MATCH_QUERY_PERIOD_END_SNAPSHOT", "LATEST_AS_IS_SNAPSHOT"]
+              }
+            }
+          }
+        },
+        "bound_filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["filter_binding_id", "dim_uri", "operator", "verified_values", "value_type", "value_link_source"],
+            "properties": {
+              "filter_binding_id": { "type": "string", "pattern": "^fb_[0-9]+$" },
+              "dim_uri": { "$ref": "#/$defs/DimUri" },
+              "operator": {
+                "type": "string",
+                "enum": ["EQ", "NEQ", "IN", "NOT_IN", "GT", "GTE", "LT", "LTE", "BETWEEN", "IS_NULL", "IS_NOT_NULL", "NOT_EXISTS"]
+              },
+              "verified_values": { "$ref": "#/$defs/ScalarOrArrayValue" },
+              "value_type": {
+                "type": "string",
+                "enum": ["string", "string[]", "number", "number[]", "date", "date[]", "boolean", "null"]
+              },
+              "value_link_source": {
+                "type": "string",
+                "enum": [
+                  "EXACT_DICT_MATCH",
+                  "SYNONYM_MAPPING",
+                  "RLS_SCOPED_PREFIX_LOOKUP",
+                  "TYPED_NUMERIC_OR_DATE_LITERAL",
+                  "CORRECTION_RULE_PATCH"
+                ]
+              }
+            }
+          }
+        },
+        "bound_weight_overrides": {
+          "type": "array",
+          "description": "经目标 DAG 封闭权重枚举核验后的权重覆盖项（非法键已在入参拦截返回 HTTP 400）",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target_metric_uri", "weight_code", "target_value"],
+            "properties": {
+              "target_metric_uri": { "$ref": "#/$defs/MetricUri" },
+              "weight_code": { "type": "string", "pattern": "^w_[a-z0-9_]+$" },
+              "target_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+            }
+          }
+        },
+        "matched_skill_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["skill_uri", "match_score"],
+            "properties": {
+              "skill_uri": { "$ref": "#/$defs/SkillUri" },
+              "match_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+            }
+          }
+        },
+        "applied_memory_item_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "applied_correction_rule_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "ClarificationCardPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code", "prompt_title", "options", "allow_multi_select"],
+      "properties": {
+        "reason_code": {
+          "type": "string",
+          "enum": ["CROSS_DOMAIN_AMBIGUITY", "COMPANY_WIDE_SCOPE_CONFIRM", "UNDEFINED_THRESHOLD_CONSTANT", "MISSING_REQUIRED_SLOT"]
+        },
+        "prompt_title": { "type": "string" },
+        "allow_multi_select": { "type": "boolean" },
+        "allow_custom_input": { "type": "boolean", "default": false },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["option_id", "label", "business_definition"],
+            "properties": {
+              "option_id": { "type": "string" },
+              "label": { "type": "string" },
+              "business_definition": { "type": "string" },
+              "metric_uri": { "$ref": "#/$defs/MetricUri" },
+              "slot_value": { "$ref": "#/$defs/ScalarOrArrayValue" },
+              "default_suggested": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "GuidedFallbackPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "面向非技术业务用户的引导式降级契约（彻底废除冷硬死胡同报错，必给可点击替代方案）",
+      "required": ["fallback_reason", "plain_explanation", "recommended_alternatives"],
+      "properties": {
+        "fallback_reason": {
+          "type": "string",
+          "enum": [
+            "OUT_OF_SCOPE_INTENT",
+            "GRAIN_MISMATCH_GUIDED",
+            "UNMODELED_METRIC_DISCOVERY",
+            "PERMISSION_RESTRICTED_ALTERNATIVE",
+            "DATA_NOT_READY_PARTIAL"
+          ]
+        },
+        "plain_explanation": { "type": "string" },
+        "recommended_alternatives": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action_id", "button_label", "action_type"],
+            "properties": {
+              "action_id": { "type": "string" },
+              "button_label": { "type": "string" },
+              "action_type": {
+                "type": "string",
+                "enum": [
+                  "RUN_CERTIFIED_ALTERNATIVE",
+                  "LAUNCH_CERTIFIED_SKILL",
+                  "OPT_IN_EXPLORATORY_MODE",
+                  "SWITCH_TIME_WINDOW",
+                  "SUBMIT_EXPERT_TICKET"
+                ]
+              },
+              "target_uri": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "SkillHandoffPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill_uri", "prefilled_slots", "missing_required_slots"],
+      "properties": {
+        "skill_uri": { "$ref": "#/$defs/SkillUri" },
+        "prefilled_slots": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ScalarOrArrayValue" }
+        },
+        "missing_required_slots": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "Step4DisambiguationGate": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Step 4 (Stage B): 三态口径门控 + 粒度拓扑校验 + 引导降级路由",
+      "required": ["gate_decision", "locked_domain_id", "score_delta", "grain_compatibility_status"],
+      "properties": {
+        "gate_decision": {
+          "type": "string",
+          "enum": [
+            "AUTO_LOCKED",
+            "REQUIRE_USER_CLARIFICATION",
+            "GUIDED_SKILL_HANDOFF",
+            "OUT_OF_SCOPE_GUIDED",
+            "HARD_REJECT_GRAIN_MISMATCH",
+            "HARD_REJECT_PERMISSION"
+          ]
+        },
+        "locked_domain_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/DomainId" }
+          ]
+        },
+        "score_delta": { "type": "number" },
+        "grain_compatibility_status": {
+          "type": "string",
+          "enum": ["COMPATIBLE_DIRECT", "COMPATIBLE_VIA_BRIDGE", "INCOMPATIBLE_CHASM_TRAP", "NOT_APPLICABLE"]
+        },
+        "clarification_card_payload": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ClarificationCardPayload" }
+          ]
+        },
+        "guided_fallback_payload": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/GuidedFallbackPayload" }
+          ]
+        },
+        "skill_handoff_payload": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/SkillHandoffPayload" }
+          ]
+        }
+      }
+    },
+    "PerMetricTimeBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "逐指标独立时间轴绑定（解决 P0-8 单一 time_window 强套三域不同时间轴与未锁账静默 0 值漏洞）",
+      "required": [
+        "metric_uri",
+        "time_anchor_id",
+        "time_dimension",
+        "start_date",
+        "end_date",
+        "grain",
+        "calendar_type",
+        "comparison_offset",
+        "mtd_aligned",
+        "not_ready_policy"
+      ],
+      "properties": {
+        "metric_uri": { "$ref": "#/$defs/MetricUri" },
+        "time_anchor_id": { "type": "string", "pattern": "^ta_[0-9]+$" },
+        "time_dimension": { "type": "string", "minLength": 1 },
+        "start_date": { "type": "string", "format": "date" },
+        "end_date": { "type": "string", "format": "date" },
+        "grain": { "$ref": "#/$defs/TimeGrain" },
+        "calendar_type": { "$ref": "#/$defs/CalendarType" },
+        "comparison_offset": { "$ref": "#/$defs/ComparisonOffset" },
+        "mtd_aligned": { "type": "boolean" },
+        "not_ready_policy": {
+          "type": "string",
+          "enum": ["ABSTAIN_NULL", "FAIL_CLOSED_ALL"]
+        }
+      }
+    },
+    "PredicateNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node_type", "children"],
+          "properties": {
+            "node_type": { "type": "string", "enum": ["AND", "OR"] },
+            "children": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/PredicateNode" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node_type", "child"],
+          "properties": {
+            "node_type": { "type": "string", "const": "NOT" },
+            "child": { "$ref": "#/$defs/PredicateNode" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node_type", "filter_binding_id", "dim_uri", "operator", "verified_values"],
+          "properties": {
+            "node_type": { "type": "string", "const": "COMPARISON" },
+            "filter_binding_id": { "type": "string", "pattern": "^fb_[0-9]+$" },
+            "dim_uri": { "$ref": "#/$defs/DimUri" },
+            "operator": {
+              "type": "string",
+              "enum": ["EQ", "NEQ", "IN", "NOT_IN", "GT", "GTE", "LT", "LTE", "BETWEEN", "IS_NULL", "IS_NOT_NULL"]
+            },
+            "verified_values": { "$ref": "#/$defs/ScalarOrArrayValue" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "反连接原语（精准表达'还没领过周年庆券'等行为缺失圈选，禁止编译为 != 静默算错）",
+          "required": ["node_type", "filter_binding_id", "target_entity_uri", "event_dim_uri", "correlation_key", "event_predicate"],
+          "properties": {
+            "node_type": { "type": "string", "const": "NOT_EXISTS" },
+            "filter_binding_id": { "type": "string", "pattern": "^fb_[0-9]+$" },
+            "target_entity_uri": { "$ref": "#/$defs/EntityUri" },
+            "event_dim_uri": { "$ref": "#/$defs/DimUri" },
+            "correlation_key": { "type": "string" },
+            "event_predicate": { "$ref": "#/$defs/PredicateNode" }
+          }
+        }
+      ]
+    },
+    "HavingPredicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric_uri", "operator", "threshold_value", "threshold_source"],
+      "properties": {
+        "metric_uri": { "$ref": "#/$defs/MetricUri" },
+        "operator": { "type": "string", "enum": ["GT", "GTE", "LT", "LTE", "EQ", "NEQ"] },
+        "threshold_value": { "type": "number" },
+        "threshold_source": {
+          "type": "string",
+          "enum": ["USER_EXPLICIT", "CERTIFIED_BUSINESS_CONSTANT", "CLARIFIED_BY_USER"]
+        }
+      }
+    },
+    "LineageWatermark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["department_name", "formula_summary", "temporal_mode", "applied_effective_weights"],
+      "properties": {
+        "department_name": { "type": "string" },
+        "formula_summary": { "type": "string" },
+        "temporal_mode": { "type": "string", "enum": ["AS_IS", "AS_WAS"] },
+        "applied_effective_weights": {
+          "type": "object",
+          "additionalProperties": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+        }
+      }
+    },
+    "SortLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["order_by", "limit"],
+      "properties": {
+        "order_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target_uri", "direction"],
+            "properties": {
+              "target_uri": { "type": "string" },
+              "direction": { "type": "string", "enum": ["ASC", "DESC"] }
+            }
+          }
+        },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 10000 }
+      }
+    },
+    "MetricQueryPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_type",
+        "dsl_version",
+        "metric_candidate_refs",
+        "locked_metrics",
+        "group_by_dim_refs",
+        "segment_refs",
+        "per_metric_time",
+        "where_predicates",
+        "having_predicates",
+        "lineage_watermark"
+      ],
+      "properties": {
+        "plan_type": { "type": "string", "const": "METRIC_QUERY_PLAN" },
+        "dsl_version": { "type": "string", "const": "3.0" },
+        "metric_candidate_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^mc_[0-9]+$" }
+        },
+        "locked_metrics": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/MetricUri" }
+        },
+        "group_by_dim_refs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^db_[0-9]+$" }
+        },
+        "segment_refs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^sb_[0-9]+$" }
+        },
+        "per_metric_time": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PerMetricTimeBinding" }
+        },
+        "where_predicates": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/PredicateNode" }
+          ]
+        },
+        "having_predicates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HavingPredicate" }
+        },
+        "sort_limit": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/SortLimit" }
+          ]
+        },
+        "lineage_watermark": { "$ref": "#/$defs/LineageWatermark" }
+      }
+    },
+    "WhatIfSimulationPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_type",
+        "dsl_version",
+        "target_metric_candidate_ref",
+        "target_metric_uri",
+        "group_by_dim_refs",
+        "segment_refs",
+        "per_metric_time",
+        "where_predicates",
+        "weight_overrides",
+        "normalization_policy",
+        "counterfactual_spec",
+        "lineage_watermark"
+      ],
+      "properties": {
+        "plan_type": { "type": "string", "const": "WHAT_IF_SIMULATION_PLAN" },
+        "dsl_version": { "type": "string", "const": "3.0" },
+        "target_metric_candidate_ref": { "type": "string", "pattern": "^mc_[0-9]+$" },
+        "target_metric_uri": { "$ref": "#/$defs/MetricUri" },
+        "group_by_dim_refs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^db_[0-9]+$" }
+        },
+        "segment_refs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^sb_[0-9]+$" }
+        },
+        "per_metric_time": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PerMetricTimeBinding" }
+        },
+        "where_predicates": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/PredicateNode" }
+          ]
+        },
+        "weight_overrides": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["weight_code", "target_value"],
+            "properties": {
+              "weight_code": { "type": "string", "pattern": "^w_[a-z0-9_]+$" },
+              "target_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+            }
+          }
+        },
+        "normalization_policy": {
+          "type": "string",
+          "const": "PROPORTIONAL_RENORMALIZE"
+        },
+        "counterfactual_spec": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "crossing_direction"],
+              "properties": {
+                "mode": { "type": "string", "const": "BASELINE_VS_SIMULATED" },
+                "crossing_direction": { "type": "string", "const": "NONE" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "crossing_direction", "threshold_value", "threshold_source"],
+              "properties": {
+                "mode": { "type": "string", "const": "THRESHOLD_CROSSING" },
+                "crossing_direction": { "type": "string", "enum": ["DROP_BELOW", "RISE_ABOVE"] },
+                "threshold_value": { "type": "number" },
+                "threshold_source": {
+                  "type": "string",
+                  "enum": ["USER_EXPLICIT", "CERTIFIED_BUSINESS_CONSTANT", "CLARIFIED_BY_USER"]
+                }
+              }
+            }
+          ]
+        },
+        "having_predicates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HavingPredicate" }
+        },
+        "sort_limit": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/SortLimit" }
+          ]
+        },
+        "lineage_watermark": { "$ref": "#/$defs/LineageWatermark" }
+      }
+    },
+    "ReconciliationBridgePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_type",
+        "dsl_version",
+        "bridge_uri",
+        "left_metric_candidate_ref",
+        "right_metric_candidate_ref",
+        "left_metric_uri",
+        "right_metric_uri",
+        "per_metric_time",
+        "max_residual_ratio",
+        "lineage_watermark"
+      ],
+      "properties": {
+        "plan_type": { "type": "string", "const": "RECONCILIATION_BRIDGE_PLAN" },
+        "dsl_version": { "type": "string", "const": "3.0" },
+        "bridge_uri": { "$ref": "#/$defs/BridgeUri" },
+        "left_metric_candidate_ref": { "type": "string", "pattern": "^mc_[0-9]+$" },
+        "right_metric_candidate_ref": { "type": "string", "pattern": "^mc_[0-9]+$" },
+        "left_metric_uri": { "$ref": "#/$defs/MetricUri" },
+        "right_metric_uri": { "$ref": "#/$defs/MetricUri" },
+        "per_metric_time": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "#/$defs/PerMetricTimeBinding" }
+        },
+        "where_predicates": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/PredicateNode" }
+          ]
+        },
+        "max_residual_ratio": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.05 },
+        "lineage_watermark": { "$ref": "#/$defs/LineageWatermark" }
+      }
+    },
+    "CompositeSubtaskPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "支持单句多子任务复合意图（如旗舰走查句：同时查询净收入汇总 + 反事实跌破及格线的客户名单）",
+      "required": ["plan_type", "dsl_version", "sub_plans"],
+      "properties": {
+        "plan_type": { "type": "string", "const": "COMPOSITE_SUBTASK_PLAN" },
+        "dsl_version": { "type": "string", "const": "3.0" },
+        "sub_plans": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/MetricQueryPlan" },
+              { "$ref": "#/$defs/WhatIfSimulationPlan" },
+              { "$ref": "#/$defs/ReconciliationBridgePlan" }
+            ]
+          }
+        }
+      }
+    },
+    "CanonicalQueryPlan": {
+      "oneOf": [
+        { "$ref": "#/$defs/MetricQueryPlan" },
+        { "$ref": "#/$defs/WhatIfSimulationPlan" },
+        { "$ref": "#/$defs/ReconciliationBridgePlan" },
+        { "$ref": "#/$defs/CompositeSubtaskPlan" }
+      ]
+    }
+  }
+}

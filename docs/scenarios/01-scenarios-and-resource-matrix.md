@@ -1,231 +1,171 @@
-# 企业级智能问数 Data Agent：第一性原理思考与 3×Top 10 场景及防打崩资源治理矩阵
+# 企业级智能问数 Data Agent：第一性原理、核心场景矩阵与防打崩治理规范
 
-> **文档定位**：本文件基于**第一性原理（First-Principles Thinking）**剖析企业级智能问数（Data Agent）的本质矛盾，并完整拆解用户要求的三大 Top 10 业务场景矩阵（高频场景 Top 10、行业未解决痛点场景 Top 10、业务价值最大场景 Top 10），同时给出每个场景对应的**数据量级、涉及存储/计算引擎、并发资源消耗模型、防打崩路由与资产化治理方案**。
+> **版本**：**v3.0（全局统一事实来源，已合入 `ADR-0002` 与 `ADR-0003` 全部裁决）**  
+> **阈值引用声明**：本文档所有车道阈值、超时、并发槽位、隐私基数与引擎红线均严格以 [`config/guardrails.yaml`](../../config/guardrails.yaml) 为唯一真源，严禁在实现中另定义冲突数字。
 
 ---
 
 ## 一、 基于第一性原理（First Principles）的本质解构
 
-传统的 Text-to-SQL 项目在企业落地中 **90% 以上失败**，其根本原因在于违背了企业数据计算的四条物理与逻辑铁律。我们从第一性原理出发，将问题还原为最基本的公理：
+传统 Text-to-SQL 在企业内 **90% 以上失败**，根源在于违背了企业数据计算的四条物理与统计公理：
 
-### 公理 1：自然语言的“高熵模糊性”与企业经营指标的“零容忍确定性”不可直接映射
-* **错误范式（Naive Text-to-SQL）**：`Natural Language (高熵) --[LLM 端到端猜测]--> Raw Physical SQL (极易幻觉)`。
+### 公理 1：自然语言的“高熵模糊性”与企业经营指标的“确定性口径”不可直接映射
+* **错误范式**：`Natural Language (高熵) --[LLM 端到端猜物理表]--> Raw SQL (静默算错)`。
 * **第一性原理推导**：
-  * 同一句“上个月华东区净收入”，在**销售部**指的是 `签约合同额 - 商业折扣`（读取 MySQL CRM 同步到 Doris 的 `dws_sales_contract_d`），在**商业化部**指的是 `广告消耗现金流 + 返点冲抵 - 渠道分成`（读取 Hive/ClickHouse 的 `dws_ad_rev_billing_d`），在**财务部**指的是 `已开票确认收入 - 税费 - 坏账准备`（读取 `ads_fin_recognized_rev_m`）。
-  * Physical Schema（物理表名、字段名）是面向存储与 ETL 工程师设计的，**不是业务语义的载体**。
-  * **架构必然结论**：**绝对禁止 LLM 直接面对物理表裸写复杂业务指标 SQL**。必须在 LLM 与物理表之间插入一层不可绕过的**形式化企业本体与语义层（Enterprise Ontology & Declarative Metric Layer）**。LLM 的职责只能是：**将自然语言编译为受控的语义意图 AST（Intent AST / MetricQuery DSL）**，再由确定性的语义编译器（MetricFlow + 自研 DAG Compiler）100% 确定性地编译为目标引擎方言 SQL。
+  * 同一句“上个月华东区净收入”，在不同部门物理来源与公式截然不同（详见 [`schemas/ontology/enterprise_domain_ontology_example.yaml`](../../schemas/ontology/enterprise_domain_ontology_example.yaml)）：
+    * **销售部（`sales`）**：`含税已批签约合同额 - 商业折扣额 - 撤单退货冲红额`（按 `sign_date` 统计，Doris `dws_sales_contract_daily`）；
+    * **商业化部（`monetization`）**：`广告现金消耗 + 赠款消耗 - 代理商返点扣减 - 流量联盟分成`（按 `consume_date` 统计，与核心客户表物理共置 Doris `dws_ad_billing_consume_d`）；
+    * **财务部（`finance`）**：`权责发生制已履约确认收入 - 销项增值税 - 计提坏账准备`（按 `accounting_period_month` 锁账期统计，Doris `ads_fin_recognized_revenue_m`，未锁账强制返回 `DATA_NOT_READY / NULL` 严禁填 0）。
+  * **架构必然结论**：**绝对禁止 LLM 面对物理表裸写核心业务指标 SQL**。在 LLM 与物理表之间插入不可绕过的 **企业本体（NEOR）+ 单趟 `SQLGlot` IR 确定性语义编译器**。同时，通过**引导式交互与认证技能（Guided UX & Skills）**主动降低自然语言输入熵，而非把专业数仓门槛转嫁给业务用户。
 
-### 公理 2：企业级复杂指标的本质是“有向无环计算图（DAG）”，而非单条扁平 SQL
-* **现实复杂性**：企业核心指标经常横跨 `ODS/DWD（明细清洗与去重） -> DIM（多维属性维表对齐、SCD Type 2 历史拉链快照） -> DWS（多个子指标聚合） -> 复合指标层（多子指标按业务周期/权重系数综合加权）`。
-* **第一性原理推导**：
-  * 让 LLM 在一次推理中写出包含 6 层 CTE、8 张跨层表 Join、带异常值清洗和分段权重公式的 300 行 SQL，其语法与逻辑同时正确的概率低于 $(0.9)^{15} \approx 20.6\%$。
-  * **架构必然结论**：必须采用**分层指标声明式编排（Layered Metric DAG）**。每个原子清洗规则、基础度量（Measure）、派生子指标（Sub-Metric）和加权综合公式（Weighted Composite Formula）都在语义注册中心显式声明。问数时，Agent 只需定位到顶层指标节点，编译器自动展开依赖树，并优先命中已经物化的 DWS/ADS 中间层节点（**剪枝计算 Pruning**），仅对未物化的增量部分发起计算。
+### 公理 2：企业级复杂指标的本质是“骨架对齐的有向无环计算图（DAG）”，而非单条扁平 SQL
+* **现实复杂性**：复杂指标横跨 `DWD（去重、清洗与清洗后窗口计算） -> DIM（SCD2 半开区间权重对齐） -> DWS（先聚后联子指标） -> ADS（权威实体骨架 LEFT JOIN + 显式缺省值 + 纯函数重归一化加权合成）`。
+* **第一性原理推导**：让 LLM 单次拼出跨 8 表 300 行含 `COALESCE`、SCD2 半开区间与异常分母保护的 SQL，不仅综合正确率低于 $(0.9)^{15} \approx 20.6\%$，更会滋生 99.9% 健康商户被 `NULL` 湮灭或“0 单 500 客诉拿满分”等静默灾难。
+* **架构必然结论**：所有跨层复合指标在 Git YAML 中以声明式 DAG 建模，由单趟 `SQLGlot` IR 编译器配合 **DAG Algebraic Linter** 与 **四重物化剪枝门禁（`spec_hash + additivity + watermark + DQC=PASSED`）** 确定性生成目标方言 SQL。
 
-### 公理 3：交互式问数的“秒级并发诉求”与离线大数据的“重吞吐分布式物理极限”天然冲突
-* **核心矛盾（防打崩命题）**：
-  * 过去企业跑批（Spark/Hive）是在凌晨挂在调度器（DolphinScheduler/Airflow）上，按计划分配 YARN/K8s 队列，跑几小时算出 T+1 结果。
-  * 一旦开放全员自然语言问数，100 个业务人员在上午 10:00 同时用自然语言提问，若其中 20 个问题触发了对 50 亿行 DWD 明细表的跨表 Join 与全表扫描，ClickHouse/Doris 的内存瞬间 OOM，或者 Spark 队列占满导致核心生产任务雪崩。
-  * 同时，MySQL（行存事务库，怕大扫描）、HBase（RowKey 点查毫秒级，全表扫必挂）、ClickHouse（单表宽表极快，多表大 Join 极弱）、Doris（MPP 多表 Star-Join 强，但并发上限受限于 FE/BE 内存）、Hive/Spark（高吞吐高延迟，分钟级启动）、图数据库（多跳遍历强，全图聚合弱）——**各引擎的 CRUD 与计算物理特性截然不同**。
+### 公理 3：交互式并发诉求与分布式存储物理极限天然冲突，且离线/在线与资产演进必须受控隔离
+* **核心矛盾**：高并发自然语言问数一旦触发百亿 DWD 全表扫描、MySQL OLTP 聚合或无人回收的僵尸物化视图，底层集群与控制面将迅速崩溃。
 * **架构必然结论**：
-  1. **语义重写与物化路由优先（Roll-up & Materialization First）**：任何问数请求先经过**物化视图匹配器（Materialization Matcher）**，能查 ADS/DWS 预计算结果的绝不下钻 DWD。
-  2. **CBO 代价预估与四级流量路由闸门（4-Tier Cost-Based Routing Gate）**：在真正执行物理 SQL 前，强制调用目标引擎 `EXPLAIN` + Gravitino 统计信息估算扫描行数（Scan Rows）、内存峰值（Peak Memory）和预估耗时（Estimated Latency），按 L0（缓存毫秒级）、L1（OLAP 在线秒级）、L2（联邦/中度计算十秒级）、L3（离线重度批计算熔断转异步调度）四级分流。
-  3. **Text-to-Pipeline 问数资产化飞轮**：任何被拦截到 L3 的重度查询，或连续被不同人高频询问的 L2 细碎计算，系统自动生成物化视图 DDL 与定时调度 DAG（提交至调度器），把“一次性问数”沉淀为“企业持久化数据资产”。
+  1. **Phase 1–2 单主力引擎收敛（Apache Doris First）**：前 6 个月将高频跨源数据通过 CDC/ETL 汇聚至 Doris 统一在线承接，避免过早引入 9 引擎实时联邦放大静默错误与运维复杂度；
+  2. **四级 CBO 流量闸门 + 物理取消闭环**：内存统计初筛 + 灰区限流 `EXPLAIN`（200ms）+ 三键合一 RLS-Safe 缓存与引用计数 SingleFlight + 透传 `trace_id` 物理 `KILL QUERY`；
+  3. **高频固定看数由预计算 KPI 卡片与每日同步表承接**（`<120ms`，0 LLM 成本），而非逼 200 人每天打字重问；
+  4. **受控资产治理（Human-Approved Proposal + GC）**：周级 MPS 收益提案生成 SQL/PR 经人工审批合入，强制单底表 MV $\le 10$、保留 RLS 列、30 天零命中自动 GC，严禁无人审自动建表打崩集群。
 
-### 公理 4：“零人工审查且 99%+ 准确率”只能靠“形式化验证 + 双轨沙箱对账”，不能靠“LLM 自省”
-* **第一性原理推导**：
-  * LLM 审查自己生成的 SQL（LLM-as-a-Judge）存在同源盲区，无法达到 99% 工业级红线。
-  * **架构必然结论**：要做到“无需数据部门逐条审查、上线默认正确”，必须把正确性拆解为**编译期 100% 拦截**与**运行期确定性校验**：
-    * **路径 A（标准认证指标路径，占企业问数 85%+）**：不走 Text-to-SQL，走 `Text -> Certified Metric ID + Verified Dimensions/Filters -> MetricFlow Compiler`。只要意图槽位与用户确认（或上下文 100% 命中），生成的 SQL 由确定性编译器产出，**逻辑准确率 = 100%**。
-    * **路径 B（长尾自由探索 Ad-hoc 路径，占 15%）**：必须经过 **5 道确定性验证闸门（Five-Stage Deterministic Verification Harness）**：① AST 语法与 Gravitino Schema 静态绑定校验 -> ② 关联键基数（1:1 / 1:N / M:N 扇出膨胀 Fan-out Trap）静态检测 -> ③ 历史 Golden SQL 回归对账 -> ④ 采样沙箱执行与业务合理性边界断言（Range / Null率 / 同比异常波动阈值）-> ⑤ 置信度分级透出（低于 99% 置信度强制触发交互式澄清或标记“探索性口径”）。
+### 公理 4：可信交付只能靠“封闭认证世界 + 四道确定性校验栅栏 + 可证伪统计验收”，绝不靠不可证伪口号或 LLM 自省
+* **数学事实纠偏**：文档若承诺“零审查全量 99%+ 且仅 1% 弃权”在数学上无法自洽（前端五步高标准连乘上限已约 `95.96%`，混入 15% 长尾 Ad-hoc 后理论上限更低）。
+* **架构必然结论**：
+  * **路径 A（`TIER_A_CERTIFIED` 认证封闭集）**：走 `自然语言 -> 因果 2-Stage DSL v3 -> 单趟 SQLGlot IR 编译器 -> Gate 1~4 -> 白盒凭证`。可证伪上线目标为 **独立非循环 Oracle 准确率 Wilson 95% 置信下界 $\ge 95.0\%$**（冲刺 **97.0%–98.5%**），配合诚实的 **5%–15% 引导澄清/安全弃权预算**。
+  * **路径 B（域外/未建模问题）**：**严禁静默降级裸 SQL**！默认通过 `GUIDED_DISCOVERY` / `GuidedFallbackPayload` 给出替代认证指标或认证技能；仅在用户显式知情同意后进入带醒目黄标提示的 `EXPLORATORY` 探索模式。
 
 ---
 
-## 二、 3 × Top 10 核心业务场景全景矩阵
+## 二、 核心业务场景全景矩阵（3 × Top 10 + 引导式体验场景）
 
-以下结合真实复杂企业（涵盖销售、商业化广告、财务、供应链、用户增长、风控、客服等跨部门场景，横跨 MySQL、Hive、HBase、ClickHouse、Doris、Spark、Flink、数据湖 Iceberg/Paimon、图数据库 NebulaGraph），系统梳理三大 Top 10 场景。
+### 2.1 高频业务场景 Top 10（High-Frequency Scenarios，占日常问数 75%–85%）
 
-### 2.1 高频业务场景 Top 10（High-Frequency Scenarios）
-
-这类场景占企业日常自然语言问数总流量的 **75% ~ 85%**，特点是：**并发极高、响应延迟要求苛刻（P95 < 3 秒）、强依赖部门口径自动适配**。
-
-| 排名 | 场景名称 | 典型自然语言提问示例 | 所属业务域与跨部门口径差异 | 涉及数据层与底层存储/计算引擎 | 单次扫描数据量级 & 资源消耗特征 | 核心架构应对策略 |
+| 排名 | 场景名称 | 典型自然语言提问示例 | 跨部门口径差异与注意项 | 目标引擎与阶段 | 单次扫描特征 | 核心架构应对策略 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **HF-01** | **核心经营 KPI 日/周/月报即时查询** | “看下昨天和上周同期华东大区的净收入、订单数和客单价对比” | 销售部（签约口径）vs 商业化（消耗口径）vs 财务（确认口径） | `ADS / DWS` 层<br>引擎：**Apache Doris**（主） | 扫描行数：$10^3 \sim 10^5$ 行<br>数据量：< 50 MB<br>CPU/内存：极低（毫秒级） | **L0/L1 路由**：通过提问者身份 Context 自动绑定部门口径空间；直接命中 Doris 预聚合表 + 语义缓存。 |
-| **HF-02** | **多维下钻与切片分析（Drill-down & Slice/Dice）** | “把上个月商业化广告收入按一级行业、投放端（iOS/Android）、代理商等级拆开看 Top 20” | 商业化部、运营部；行业分类维表存在多版本（国标 vs 内部行业树） | `DWS` + `DIM` 层<br>引擎：**Apache Doris / ClickHouse** | 扫描行数：$10^6 \sim 5\times 10^7$ 行<br>数据量：200 MB ~ 2 GB<br>耗时：0.5 ~ 2.5s | **Star-Join / Colocate Join**：在 Doris 中利用 Colocate Group 避免跨节点 Shuffle；维表版本由部门 Ontology 默认锁定。 |
-| **HF-03** | **同环比、YTD/MTD 与滚动窗口趋势查询** | “过去 30 天每天的付费转化率和 7 日滚动留存率趋势画个折线图” | 增长部（注册转化）vs 电商部（下单支付转化）；分母定义不同 | `DWS` 汇总层<br>引擎：**ClickHouse / Doris** | 扫描行数：$10^6 \sim 10^7$ 行<br>数据量：100 MB ~ 1 GB | **MetricFlow 派生比率指标**：强制 `SUM(分子)/SUM(分母)` 动态聚合，严禁对单日比率做 `AVG()`。 |
-| **HF-04** | **单个大客户/商户/用户 360° 全景画像点查** | “查一下客户 ID 为 CUST_998120 的实时授信额度、近半年回款逾期次数、当前画像标签和对接销售” | 销售部、风控部、客服部；涉及敏感字段脱敏（手机号/底价） | 实时事务 + 宽表画像<br>引擎：**MySQL**（合同）+ **HBase**（千维画像标签）+ **Doris** | 扫描行数：点查（1 ~ 100 行）<br>延迟要求：< 200 ms | **主键/RowKey 路由强制校验**：HBase 必须走 RowKey/二级索引点查 API，严禁走全表 Scan；通过 Trino/Doris Multi-Catalog 联邦拼接。 |
-| **HF-05** | **实时大盘监控与分钟级活动战报** | “双十一大促今天截至当前这一分钟，实时支付 GMV 破了多少？最近 15 分钟各品类增速排名” | 电商运营、大促指挥部；含实时退单冲正逻辑 | 流批一体实时层<br>引擎：**Flink**（实时写入）-> **Doris Unique/Aggregate 模型 / ClickHouse** | 扫描行数：$10^7 \sim 10^8$ 行（当日实时增量）<br>并发：高峰数百 QPS | **热点微批缓存（Micro-batch Semantic Cache）**：相同大盘指标设置 10~30 秒 TTL 共享缓存，防止百人刷屏把 Doris 打挂。 |
-| **HF-06** | **销售漏斗与管道转化率分析（Funnel Analysis）** | “Q3 从线索录入 -> 商机立项 -> 报价 -> 赢单回款的各阶段转化率和平均停留天数” | B2B 销售管理、CRM 运营 | 事件明细层 `DWD`<br>引擎：**ClickHouse**（`windowFunnel` 函数）或 **Doris** | 扫描行数：$5\times 10^7 \sim 2\times 10^8$ 行<br>数据量：2 ~ 8 GB<br>CPU 密集型 | **引擎原生函数编译**：语义编译器识别漏斗意图，自动编译为 ClickHouse `windowFunnel()` 原生算子而非低效的多重 Self-Join。 |
-| **HF-07** | **人群圈选与营销受众规模预估（Audience Sizing）** | “帮我算一下：近 90 天消费满 3 次、客单价大于 500、还没领过周年庆券、且偏好美妆品类的活跃会员有多少人？” | 用户运营、CRM 营销 | 用户标签宽表 + 行为表<br>引擎：**ClickHouse Bitmap / Doris Bitmap** + **HBase** | 扫描行数：$10^8$ 级用户底表，利用 Bitmap 交并差运算<br>内存消耗：中等 | **Bitmap 向量化算子重写**：将多条件 `COUNT(DISTINCT user_id)` 自动改写为预构建的 `bitmapAndCount()` 运算，百毫秒出结果。 |
-| **HF-08** | **Top-N 排行榜与帕累托（二八定律）贡献度查询** | “今年贡献毛利最高的前 50 个 SKU 是哪些？它们占了总毛利的百分之多少？” | 商品运营、供应链、财务 | `DWS` 商品汇总层<br>引擎：**Apache Doris** | 扫描行数：$10^6 \sim 10^7$ 行<br>含窗口函数 `SUM() OVER()` | **两阶段聚合编译**：先按维度聚合再计算开窗累计占比，限制返回结果集 `LIMIT 50` 防止前端内存溢出。 |
-| **HF-09** | **预算达成率与目标差距追踪（Target vs Actual）** | “各销售战队本季度截至今天的业绩达成率排名，离保底目标还差多少万？” | 销售管理、BP 团队；目标表常在飞书多维表格或 MySQL，实绩在数仓 | 跨源关联<br>引擎：**MySQL**（预算目标表）+ **Doris**（实绩 DWS 表） | 扫描行数：MySQL $10^3$ 行 + Doris $10^6$ 行 | **Doris JDBC External Table / Gravitino Catalog**：将 MySQL 小表广播（Broadcast Join）到 Doris 计算节点完成关联。 |
-| **HF-10** | **数据质量与日常对账巡检问答** | “为什么今天早上的商业化消耗报表还没出？昨天 DWD 订单表和支付流水表对账差异是多少？” | 数据工程团队、财务对账岗、业务分析师 | 元数据与血缘层<br>引擎：**Apache Gravitino + DolphinScheduler 元数据库 (MySQL)** | 扫描行数：元数据级（< $10^4$ 行） | **Metadata Agent 专用工具链**：不查业务大表，直接调用 Gravitino 血缘 API 与调度器状态接口返回 SLA 与 DQC（数据质量校验）报告。 |
+| **HF-01** | **核心经营 KPI 日/周/月报即时查询** | “看下昨天和上周同期华东大区净收入、订单数和客单价” | 销售（签约）vs 商业化（消耗）vs 财务（锁账确认）；未锁账禁填 0 | `ADS/DWS` **Apache Doris**（Phase 1） | $10^3 \sim 10^5$ 行，< 50 MB | 高频固定 KPI 首选**一键预计算 KPI 卡片 (<100ms)**；临时追问走 L0 三键合一缓存 / L1 Doris。 |
+| **HF-02** | **多维下钻与切片分析** | “把上月商业化净收入按一级行业、投放端、代理商等级拆 Top 20” | 商业化净收入与客群表物理共置 Doris；维表版本按域锁定 | `DWS+DIM` **Apache Doris**（Phase 1） | $10^6 \sim 5\times 10^7$ 行，0.2~2 GB | Doris Colocate/Star-Join；低基数行业值走 Value Linker 精确映射 `IND_BEAUTY_04`。 |
+| **HF-03** | **同环比、YTD/MTD 与滚动趋势** | “过去 30 天每天付费转化率和 7 日滚动留存率趋势” | 月中环比强制开启 `mtd_aligned=true` 防假暴跌；比率严禁 `AVG()` | `DWS` **Apache Doris**（Phase 1） | $10^6 \sim 10^7$ 行 | DSL v3 `per_metric_time` 完整透传 `comparison_offset` 与 `calendar_type`；单趟 IR 编译 `SUM(分子)/SUM(分母)`。 |
+| **HF-04** | **单客户/商户 360° 全景画像点查** | “查客户 CUST_998120 实时授信、近半年回款逾期、画像标签和销售” | 涉及手机号/底价 CLS 脱敏与 `predicate_allowed=false` 防盲注 | Phase 1–2 **Doris 宽表 + MySQL 主键**；Phase 3+ **HBase** | 1~100 行，< 200 ms | MySQL 严禁大扫；Phase 3+ HBase 强制校验 `rowkey_encoder_spec` 与 `limit <= 1000`。 |
+| **HF-05** | **实时大盘监控与分钟级战报** | “大促今天截至当前这一分钟，实时支付 GMV 与近 15 分钟品类增速” | 含实时冲正逻辑；Flink 高频写 MoW 与高 QPS 读须防 `-235` 风暴 | **Flink -> Doris**（Resource Tag 读写隔离） | $10^7 \sim 10^8$ 行，高峰数百 QPS | **同 `rls_scope_hash` 微批缓存（10~30s TTL）+ 预计算看板卡片**；Doris 写读节点 Resource Tag 硬隔离。 |
+| **HF-06** | **漏斗与管道转化率分析** | “Q3 线索 -> 商机 -> 报价 -> 赢单各阶段转化率与平均停留天数” | B2B 销售管道事件明细 | Phase 3+ **ClickHouse** `windowFunnel` / **Doris** | $5\times 10^7 \sim 2\times 10^8$ 行 | v1 走 `OUT_OF_SCOPE_GUIDED`；Phase 3 编译器原生下推 `windowFunnel()` 避免低效多重 Self-Join。 |
+| **HF-07** | **人群圈选与受众规模预估** | “近 90 天消费满 3 次、客单价 >500、还没领过周年庆券的美妆会员人数” | “还没领过券”必须编译为 `NOT_EXISTS / LEFT ANTI JOIN`（禁 `!=`） | **Doris Bitmap**（Phase 1–2） / **CK Bitmap**（Phase 3+） | $10^8$ 级底表，Bitmap 向量化 | DSL v3 原生支持 `NOT_EXISTS` 谓词节点；非可加 `COUNT DISTINCT` 严禁跨粒度命中细粒度 MV。 |
+| **HF-08** | **Top-N 排行与帕累托贡献度** | “今年贡献毛利 Top 50 SKU 及累计毛利占比” | 需两阶段聚合，限制返回行数防内存溢出 | `DWS` **Apache Doris**（Phase 1） | $10^6 \sim 10^7$ 行 | 两阶段 CTE 聚合 + 窗口累计占比 + 确定性水平柱状图/帕累托线 (`VizCompiler`)。 |
+| **HF-09** | **预算达成率与目标差距追踪** | “各销售战队本季度截至今日业绩达成率排名及保底差距” | 预算目标表由 MySQL 经 CDC 同步至 Doris 维表（或小表点查） | **Apache Doris**（CDC 汇聚 MySQL 预算表） | $10^3 + 10^6$ 行 | Phase 1–2 CDC 汇聚 Doris 零跨库风险；严禁对 MySQL JDBC 外表建高频 Async MV。 |
+| **HF-10** | **数据质量与日常对账巡检问答** | “今天商业化报表为何未出？昨天订单表与支付流水对账差多少？” | 不查业务大表，查分区水位、DQC 与调度状态 | **Gravitino + PG 分区水位表 + 调度元数据** | < $10^4$ 行 | 专用元数据只读查询，返回精确 `watermark`、`dqc_status` 与 `lock_status`。 |
 
----
+### 2.2 行业尚未解决好的痛点场景 Top 10（Hard Pain-Point Scenarios）
 
-### 2.2 行业尚未解决好的场景 Top 10（Unsolved / Hard Pain-Point Scenarios）
-
-这是目前市面上 95% 的开源/商业 Data Agent 翻车的重灾区，也是本架构重点攻克的技术护城河。
-
-| 排名 | 痛点场景名称 | 具体表现与为什么现有方案做不好 | 涉及底层引擎与复杂度 | 导致打崩或幻觉的根因 | 本架构的破局方案（详见第 4~8 节） |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **UN-01** | **跨部门“同名异义”与“异名同义”的隐式口径冲突** | 两个部门问同一个词“活跃客户”或“净GMV”，LLM 随机挑选了一张带 `gmv` 字样的表，导致给销售总监算出了财务口径，酿成经营决策事故。 | 全引擎（MySQL/Hive/Doris/CK） | 物理表字段缺乏部门级命名空间隔离；RAG 向量检索按字面相似度召回必然混淆。 | **三级本体路由（User RBAC Context -> Domain Namespace -> Certified Metric Spec）**：指标绑定部门上下文，歧义度 > 0 时强制触发选口径卡片。 |
-| **UN-02** | **横跨 DWD->DIM->DWS 的多阶段清洗与多子指标加权综合计算** | 如“商户综合健康度评分”= `0.3×(去刷单清洗后近30天复购率标准化得分) + 0.25×(履约及时率得分) + 0.25×(客诉负向扣分) + 0.2×(图谱关联风险分)`。LLM 无法一次性拼出跨 8 张表且带 Z-Score 标准化的正确 SQL。 | **Hive / Spark + Doris + NebulaGraph** | 单次 Prompt 推理链条过长；跨层粒度和归一化分母不对齐导致 Fan-out 笛卡尔积膨胀。 | **声明式复合指标计算图（Composite Metric DAG）**：将清洗算子、子指标、归一化函数、权重向量声明为 YAML DAG，由 Harness 分步编排与中间态落盘。 |
-| **UN-03** | **高并发重度 Ad-hoc 查询瞬间打崩 OLAP / 生产库** | 业务员问“帮我查过去三年所有用户的每一次点击行为与后续7天内购买商品的交叉明细”，触发 1000 亿行 Hive/CK 全表笛卡尔积，集群直接宕机。 | **ClickHouse / Doris / MySQL / Hive** | 缺乏前置代价评估（CBO Gate）和分区键强制裁剪；把离线 ETL 级任务直接放进在线同步连接池执行。 | **Pre-Execution CBO Gate + 4级自适应路由**：强制 `EXPLAIN` 算代价；超阈值禁止同步执行，自动降级为 Spark 异步批任务或引导缩小时间窗口。 |
-| **UN-04** | **多事实表关联时的“扇出陷阱（Fan-out / Chasm Trap）”导致指标翻倍** | 同时查询“某客户的合同总金额（1对N合同表）”与“该客户的回款总金额（1对M回款表）”，LLM 写成 `FROM customer JOIN contract JOIN payment` 后直接 `SUM()`，导致金额被重复乘以 N×M 倍！ | **Doris / Hive / Spark / MySQL** | LLM 不理解关系代数的粒度对齐律（Grain Alignment Rule）；语法完全合法但数值错得离谱。 | **语义编译器粒度锁定（Grain-Aware Symmetric Aggregation）**：强制各事实表先按公共维度各自聚合为 CTE，再在顶层做 `FULL/LEFT JOIN`，从根源消灭扇出倍增。 |
-| **UN-05** | **半累加/非累加指标（Semi-Additive / Non-Additive）的时间与维度聚合错误** | 如“期末库存余额”、“账户月底余额”（时间维度不可 SUM，只能取期末快照 `LAST_VALUE`）或“去重 UV / 中位数 P50”（跨天不可直接把每天 UV 相加）。 | **Doris / ClickHouse / Hive / Iceberg** | LLM 习惯性地对所有指标套用 `SUM()`，算出“一季度库存 = 90天每天库存之和”的荒谬结果。 | **度量可加性元属性契约（Additivity Contract）**：在指标注册表显式标记 `additive | semi_additive(time_last) | non_additive(bitmap/hll)`，编译器按类型生成聚合算子。 |
-| **UN-06** | **缓慢变化维（SCD Type 2）的历史时点口径穿越（Time-Travel 错乱）** | 问“去年 Q1 各销售大区的业绩”，但今年初公司做过组织架构调整（某销售从华东调到华南）。LLM 直接 Join 当前最新维表，把历史业绩算到了新部门头上。 | **Hive / Iceberg / Paimon / Doris** | 未区分“按发生时点归属（As-Was）”与“按当前最新归属（As-Is）”；缺拉链表区间关联条件 `dt BETWEEN start_dt AND end_dt`。 | **时态本体关联策略（Temporal Join Policy）**：DIM 维表注册 `as_was`（拉链快照/Iceberg Time-Travel）与 `as_is` 两种绑定模式，并在结果卡片显式声明所用时态口径。 |
-| **UN-07** | **跨关系型、宽表 KV、数仓与图数据库的异构联邦推理** | 问“找出与黑名单欺诈商户在图谱上有 2 度以内资金/设备关联、且在 HBase 实时风控分 > 80、近 30 天在 Doris 交易额超 100 万的所有商户清单”。 | **NebulaGraph + HBase + Doris + MySQL** | 单一 SQL 引擎无法同时表达图遍历（Cypher/nGQL）、HBase RowKey 批量点查与 OLAP 聚合。 | **Harness Multi-Agent 跨引擎算子编排**：Graph Agent 先跑 nGQL 产出候选 ID 集合 -> 注入 HBase BatchGet 过滤 -> 写入临时内存表/Arrow 流 -> 交由 Doris OLAP Agent 聚合。 |
-| **UN-08** | **细碎临时问数泛滥导致的“重复造轮子与集群慢性失血”** | 每天有 50 个运营用不同问法问同一个复杂的“渠道新客首月 LTV 拆解”，每次都重新扫 20 亿行 DWD 表算 40 秒，既慢又浪费算力，且算完即丢。 | **Doris / ClickHouse / Spark / DolphinScheduler** | 问数系统与数仓研发调度系统（ETL Pipeline）割裂，缺乏从“高频 Query”向“持久化 DWS 表/物化视图”演进的闭环。 | **Text-to-Pipeline 资产化治理引擎**：基于 AST 树指纹聚类识别高频重计算模式，自动生成物化视图或 DWS 增量 ETL 任务并注册至调度器。 |
-| **UN-09** | **隐式业务黑话、过滤条件缺失与静默空值（Silent Empty / Wrong Filter）** | 业务问“真实有效订单”，未说明需剔除 `status NOT IN (测试单, 刷单, 秒退单)` 且 `is_deleted = 0`；或者过滤值写了“苹果”而库里存的是 `'Apple Inc.'`，返回 `0` 却以为真没销量。 | 全引擎 | 缺乏强制默认业务过滤器（Mandatory Business Filter）与实体枚举值倒排索引对齐（Value Linking）。 | **强制域级过滤注入 + 枚举值高维向量/BM25 实体链接器（Entity Value Linker）**：所有查询自动附带表级必选清洗过滤；筛选值先过倒排字典校准再入 SQL。 |
-| **UN-10** | **无数据工程师介入下的“99%+ 零幻觉自证体系”缺失** | 业务部门不敢直接用 Agent 跑出的数字向 CEO 汇报，必须拉数据工程师重新手写 SQL 核对，导致 Data Agent 沦为玩具。 | 全链路 | 黑盒输出单一数字，无血缘溯源、无确定性边界验证、无置信度分级与历史基准锚点对账。 | **五层确定性验证 Harness + 可验证数字凭证（Verifiable Data Receipt）**：每个结果附带口径身份证、血缘 DAG、DQC 校验签章与 100% 确定性编译标记。 |
-
----
+| 排名 | 痛点场景 | 导致静默算错或打崩的根因 | v3.0 破局机制 |
+| :--- | :--- | :--- | :--- |
+| **UN-01** | **跨部门“同名异义”与公司级提问误锁** | 无域命名空间、同义词混用，或 `w1` 过大导致单域员工问“公司整体净收入”被静默锁死 | **域隔离 NEOR + `domain_intent` 判定 + 负证据 + 校准三态门控**；高管可设 `default_domain_override` 防每问弹窗。 |
+| **UN-02** | **跨 DWD/DIM/DWS 多阶段清洗与加权合成** | 缺骨架左联致 99.9% 无黑产商户被 `NULL` 湮灭；0 单高客诉拿满分；`COALESCE` 缺失吞 99% 收入 | **权威实体骨架 `LEFT JOIN` + 分支 `missing_row_default` + 两层合法 CTE (`base_aggs`/`post_agg_exprs`) + `COALESCE` 强制包裹 + `normalize_weights()`**。 |
+| **UN-03** | **高并发重度查询与僵尸查询打崩集群** | 缺乏前置 CBO、高负载全量 `EXPLAIN` 拖死 FE、超时无物理 `KILL QUERY` | **内存统计初筛 + 灰区限流 `EXPLAIN` + 四级车道 + 全链路 `query_id=trace_id` 物理 `KILL QUERY` + Redis Lua 并发槽账本**。 |
+| **UN-04** | **多事实表关联扇出陷阱（Fan-out / Chasm Trap）** | 1:N 合同与 1:M 回款直接 Join 后 `SUM()` 致金额精确膨胀 $N \times M$ 倍 | **单趟 SQLGlot IR 对称聚合（Pre-Aggregation First）** + Gate 2 静态粒度守恒 Linter，100% 拦截未预聚合多事实表 Join。 |
+| **UN-05** | **半可加/非可加指标跨期或跨粒度错误汇总** | 对期末库存做跨期 `SUM()` 或对细粒度 MV 里的 `COUNT DISTINCT` 二次汇总 | **度量可加性契约** + 四重物化剪枝禁令（严禁 `COUNT DISTINCT / AVG / RATIO / PERCENTILE` 跨粒度上卷）。 |
+| **UN-06** | **SCD Type 2 历史拉链穿越与闭区间翻倍** | 混用 `AS_WAS/AS_IS`、用 `BETWEEN` 闭区间月中变更翻倍、`eff_end IS NULL` 丢当前态 | **强制半开区间 `[eff_start, eff_end)` 兼容 `eff_end IS NULL`** + 唯一键断言 `COUNT(*)=COUNT(DISTINCT pk, period)` + 凭证显式标注时态。 |
+| **UN-07** | **跨关系型、KV、OLAP 与图数据库异构联邦** | 无锚点图扫撞超级节点 OOM、MySQL 当前态 `ACTIVE` 幸存者偏差、部分失败静默少算 | **Phase 1–2 离线/CDC 汇聚至 Doris 零联邦风险**；Phase 3+ 严格按三档 ID 协议（`<=1k` / `1k~50k` Arrow 临时表 / `>50k` L3）、`as-of` 对齐与分母 `fail-closed` 执行。 |
+| **UN-08** | **细碎重复问数消耗算力与僵尸 MV 反噬** | 不物化浪费算力；全自动无配额建 MV 又用 Compaction 雪崩打崩 Doris | **周级 MPS 提案 + 人工 PR 审批 + 单底表 MV $\le 10$ + 保留 RLS 列 + 30 天零命中自动 GC**；固定高频 KPI 改走预计算卡片/每日快照表。 |
+| **UN-09** | **隐式业务黑话、枚举失配与大表 Redis OOM** | 缺表级必选清洗、把“美妆”硬拼 SQL 查出 0 行、或默认对亿级 SKU 开向量索引打爆 Redis | **`value_index_enabled` 默认 `FALSE`**；$\le 5$ 万低基数维表走倒排字典，高基数走 **RLS 过滤按需前缀检索**，杜绝存在性侧信道。 |
+| **UN-10** | **无工程师审核下的可信交付与防越权泄漏** | 缓存/SingleFlight 缺 RLS 键致串权、右表 RLS 篡改 `LEFT JOIN`、Bitmap 反差分不可实现 | **三键合一安全指纹 + 子查询级结构化 JSONB RLS + `k-匿名 + Top-1 支配规则 (>80%)` + 四道确定性栅栏 + 三级白盒凭证**。 |
 
 ### 2.3 业务价值最大的场景 Top 10（Highest Business Value Scenarios）
 
-这类场景未必每秒都在发生，但每一次成功交付都能直接创造或挽回数百万至数千万的商业价值，是将 Data Agent 从“查数工具”升维为“企业智能决策中枢”的关键。
-
-| 排名 | 高价值场景名称 | 核心业务问题描述 | 综合计算逻辑（跨层/加权/多引擎协同） | 涉及引擎与数据规模 | 量化商业价值与交付形态 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **BV-01** | **跨渠道全链路 ROI 与多触点归因（MTA）加权优化** | “对比抖音、快手、微信广告、线下地推在过去一季度的真实获客 LTV/CAC 比值（按首次触点 40% + 末次触点 40% + 中间线性 20% 加权归因，并扣除退货与渠道返点）” | 横跨 `DWD 广告点击流(Iceberg/Hive)` -> `DWD 归因转化路径` -> `DIM 渠道返点政策表(MySQL)` -> `DWS 用户 30/60/90 天净贡献毛利(Doris)` -> 多子指标加权合成 | **Spark / Iceberg**（百亿级曝光点击）+ **Doris**（亿级转化）+ **MySQL** | 直接指导数千万/亿级营销预算的动态削减与追加；支持将归因模型一键固化为每日定时调度大盘。 |
-| **BV-02** | **异动归因与多维根因自动定位（Automated Root-Cause Analysis）** | “昨天公司整体毛利率突然下降了 2.4 个百分点，到底是因为哪个大区、哪类商品、哪家供应商提价还是某场促销折扣过深导致的？” | 触发 **RCA Sub-Agent**：自动沿 `大区 × 品类 × 渠道 × 客群 × 价格带` 展开 Adtributor / Shapley Value 贡献度拆解，计算各维度的基尼系数与结构性偏移（Mix Shift vs Rate Shift） | **Apache Doris / ClickHouse**（并行发射 10~15 条经过剪枝的多维聚合 SQL） | 将分析师原本需要 1~2 天的排查缩短至 **15 秒**，第一时间止损异常促销或渠道作弊。 |
-| **BV-03** | **客户流失预警与高价值客群挽回综合评分（Churn & Health Score）** | “找出年贡献收入 > 50 万、但近 30 天活跃度综合健康分环比下跌超 30%、且近期有未解决一级客诉的 KA 客户名单，并附带对接销售主管” | 跨层加权指标：`健康分 = 0.35×登录调用频次衰减率(CK) + 0.35×续费订单金额斜率(Doris) + 0.2×工单负面情绪扣分(MySQL/ES) + 0.1×关键联系人离职风险(HBase)` | **ClickHouse + Doris + MySQL + HBase** | 提前 30~60 天锁定高流失风险大客户，单次挽回即可避免百万级 ARR 流失。 |
-| **BV-04** | **供应链产销存协同与动态安全库存模拟（S&OP & Inventory Optimization）** | “结合未来 14 天大促销量预测、各区域仓当前可用库存、在途采购单以及供应商历史交期准时率，哪些核心 SKU 会出现断货或严重滞销压货？” | 跨 `DWD 仓储库存快照(Semi-additive)` + `DWD 采购在途(MySQL/Doris)` + `DWS 动销率与周转天数` + `供应商履约权重系数` 进行多阶段仿真计算 | **Doris + Hive/Spark + MySQL**（千万级 SKU×仓库×天） | 降低库存资金占压 10%~20%，减少大促核心爆品断货损失。 |
-| **BV-05** | **团伙欺诈、黑产套利与关联网络风险穿透（Graph + OLAP 风控）** | “排查本次营销活动中，是否存在共用同一批设备指纹/收货地址/支付卡号、且聚集在特定代理商名下的疑似刷单骗补团伙？涉及补贴金额多少？” | **NebulaGraph** 执行 2~3 度连通分量（Connected Components）与共同邻居发现 -> 提取高危实体群组 -> **Doris/Hive** 汇总该群组的补贴金额与异常转化率 -> **HBase** 校验实时黑名单 | **NebulaGraph**（十亿边关系图）+ **Doris** + **HBase** | 实时拦截羊毛党与渠道骗补，单场大促直接挽回百万级无效营销资损。 |
-| **BV-06** | **销售佣金、阶梯返点与商业化绩效精准试算（Incentive Simulation）** | “如果下季度把华东区销售的新签提成阶梯从 8%/12% 调整为按回款毛利加权（毛利率>40%部分提成15%，低于20%部分提成3%），总佣金支出会变化多少？” | 读取 `DWD 历史合同与回款明细` + `DIM 商品标准成本表` -> 注入用户自然语言定义的**参数化分段加权公式（What-if Parameterized Metric）** -> 沙箱重算对比 | **Doris / Spark**（千万级合同订单行级重算） | 辅助管理层与 HR/财务在数分钟内完成薪酬与返点政策沙盘推演，避免激励机制设计漏洞。 |
-| **BV-07** | **管理层经营驾驶舱跨部门口径一键对齐与审计（Executive Alignment）** | “把今年上半年销售部汇报的 12.5 亿业绩、商业化系统记账的 11.2 亿消耗、以及财务部最终确认的 9.8 亿净收入之间的差额（Gap），逐项拆解出差异去向” | 调用 **Reconciliation Agent（对账智能体）**：基于知识图谱中的跨部门指标映射桥接规则（Bridge Formula：`签约额 - 未执行合同 - 商业返点 - 待摊销递延收入 - 税差 = 财务确认收入`）逐层对齐 | **Doris / Hive**（跨 `dws_sales`、`dws_ad`、`ads_finance` 三大域对账） | 终结高管周会上各部门“各执一词、花半天吵数据口径”的内耗，建立企业唯一可信数字真相（Single Source of Truth）。 |
-| **BV-08** | **商品/服务全生命周期真实净利（Unit Economics / 单客单品损益表）** | “扣除采购成本、头程物流、仓储履约费、渠道分佣、支付通道费、售后退货损耗和分摊营销费用后，我们哪些长尾品类其实是在亏钱卖的？” | 典型的跨 10+ 张 DWD/DWS 表的全成本分摊加权计算（部分费用按 GMV 权重分摊，部分按件数/重量分摊） | **Hive / Spark**（离线精细分摊）-> **Doris**（多维即席分析） | 穿透“表面高 GMV 幻觉”，精准识别负毛利出血点，指导产品线砍削与定价重塑。 |
-| **BV-09** | **A/B 实验效果深度下钻与护栏指标综合评估（Experimentation Analytics）** | “实验组 EXP_2026_11 的核心转化率提升了 1.8%，但在不同人群分层下是否显著？有没有牺牲客单价或导致次日退单率上升（护栏指标恶化）？” | 结合 `DWD 实验分流日志(ClickHouse/Iceberg)` + `DWD 转化与售后事件` -> 计算均值、方差、P-value 显著性检验及综合收益加权得分 | **ClickHouse / Spark**（亿级实验曝光与事件流） | 防止局部指标虚高掩盖全局负向伤害，加速产品与算法迭代闭环。 |
-| **BV-10** | **高频探索性问数自动转化为生产级数仓流水线（Text-to-Pipeline 资产沉淀）** | “把刚才我们讨论通过的‘跨部门高价值商户综合健康度加权指标’，设为每天早上 7:00 自动重算，结果写进 Doris 供全国城市经理查询，并配置权限按城市隔离” | **Asset Governance Agent**：将经过验证的语义 DAG 编译为 `Spark/Doris 物化视图 ETL 脚本 + DolphinScheduler 调度工作流 + Gravitino 权限标签` | **Spark / Doris + DolphinScheduler + Gravitino** | 彻底打通“即席问数 -> 数据治理 -> 生产资产”最后一公里，让数据团队从 70% 的机械取数与建表工单中解放出来。 |
-
----
-
-## 三、 防打崩核心专题：异构引擎 CRUD/计算特性适配与四级流量路由治理规范
-
-针对您重点指出的核心问题：**“复杂指标涉及数据量大、分布式资源如何协调？如何平衡高并发防止把集群打崩？不同数据库有不同的 CRUD 与计算存储特性如何适配？如何把细碎计算与问题结果变成企业资产？”**，我们制定以下刚性架构规范。
-
-### 3.1 七大异构存储与计算引擎物理特性及问数边界红线表
-
-在 Gravitino 统一目录之上，**Smart Router Agent** 严格遵循以下物理特性矩阵进行算子下推与熔断保护：
-
-| 引擎类型 | 核心定位与存储物理特性 | 擅长的计算模式（Green Zone） | 严禁直接执行的危险操作（Red Zone - 必打崩） | Data Agent 强制路由与保护策略 |
+| 排名 | 高价值场景 | 核心业务问题与计算重点 | 落地波次与引擎 | 商业价值与交付形态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **MySQL** (OLTP) | B+ 树行存、事务锁、连接数敏感、主库承载线上核心业务写入 | 主键/唯一索引点查、极小规模配置表/维表（< 10万行）读取 | 大表 `GROUP BY` 聚合、无索引 `LIKE '%x%'`、多表大 Join、扫描行数 > 50万行 | **只读从库隔离 + 硬熔断**：严禁直连业务主库；单次查询预估扫描 > 10万行或无索引直接拦截，强制路由至 CDC 同步后的 Doris/Iceberg 镜像表。 |
-| **HBase** (NoSQL KV) | LSM-Tree 按 RowKey 字典序存储、列族宽表、无原生二级索引与 Join 能力 | 基于精确 `RowKey` 或前缀 `PrefixFilter` 的毫秒级单点/小批量（BatchGet ≤ 1000）画像点查 | 全表 `Scan`、非 RowKey 字段过滤、跨表关联、`GROUP BY` 聚合 | **API 封装隔离**：禁止对 HBase 生成任意 SQL Scan；仅暴露 `get_entity_profile_by_rowkeys(rowkeys[])` 强类型算子，且单次调用硬上限 `limit <= 1000`。 |
-| **ClickHouse** (OLAP) | 极致列存压缩、SIMD 向量化单表扫描极快、稀疏索引、内存上限硬刚性 | 单大宽表（亿~百亿行）极速聚合、漏斗 `windowFunnel`、留存、Bitmap 人群圈选、时序分析 | 5 张以上大表复杂关联（缺乏成熟分布式 Shuffle Join，右表全载入内存极易 `MEMORY_LIMIT_EXCEEDED`）、高频单行点查 | **大宽表专属路由**：单表或“一大表 + 极小字典表（dictGet）”优先走 CK；一旦涉及多张千万级以上表 Join，自动切流至 Doris 或 Spark。 |
-| **Apache Doris** (MPP OLAP) | 列存 MPP 架构、支持完备 CBO 优化器、Colocate/Bucket/Broadcast Join、物化视图透明改写、高并发点查（Short-Circuit） | 星型/雪花模型（DWD+DIM+DWS）多表关联聚合、高并发 BI 问数、准实时 Unique 模型更新分析 | 单次扫描未裁剪分区的百亿级原始日志、超长耗时（> 60s）阻塞式 ETL 洗数 | **主力在线问数引擎（Workhorse）**：承载 80% 的在线聚合与多维下钻；开启 **Workload Group（资源组隔离）**，将 Ad-hoc 问数限制在独立资源池（CPU ≤ 40%，单查询内存 ≤ 8GB，超时 30s）。 |
-| **Hive / Spark** (Batch ETL) | HDFS/对象存储文件级切分、高吞吐容错、支持任意复杂 Shuffle 与 UDF，但启动与执行延迟在分钟~小时级 | 横跨多年历史分区（TB~PB 级）的全量重算、超多表复杂清洗、高基数精确 Shuffle Join、物化表构建 | 在线同步阻塞式等待（用户等着页面转圈 15 分钟）、高并发提交数百个小 Spark Application 把 YARN/K8s 打满 | **异步队列化（L3 Async Queue）**：严禁在前台同步连接中直跑重型 Spark/Hive；所有路由到 Spark 的任务必须进入优先级消息队列，通过 Kyuubi / Livy 共享长驻 Session 池执行，前台转为“异步任务卡片 + 完成推送”。 |
-| **Flink + 数据湖** (Iceberg/Paimon) | 流式增量状态计算 + ACID 湖格式（支持 Snapshot Time-Travel、Schema Evolution） | 实时分钟级增量指标流计算、湖仓一体历史快照回溯（As-Was 时间旅行查询） | 直接用 Flink 跑海量历史冷数据交互式即席查询 | **读写分离**：Flink 仅作为持续流式物化引擎（由资产治理模块下发常驻流任务写 Paimon/Doris）；交互式读取统一由 Doris External Catalog 或 Spark 承担。 |
-| **图数据库** (NebulaGraph) | 顶点（VID）与边（Edge）分布式邻接存储、原生多跳图遍历极快 | 1~4 度关联关系穿透、最短路径、共同邻居、子图社区发现 | 全图顶点属性的大规模数值统计聚合（如“算全图所有节点的历史交易总额”） | **图算分离（Graph-First, OLAP-Second）**：NebulaGraph 只负责算出关联拓扑与目标实体 ID 列表（限制最大展开边数 ≤ $10^5$），数值指标计算回传给 Doris 完成。 |
+| **BV-01** | **跨渠道全链路 ROI 与多触点归因（MTA）** | 40%/40%/20% 触点加权归因 + 扣除退货与渠道返点，算 30/60/90 天 LTV/CAC | Phase 2–3（Spark 离线归因 -> Doris 在线分析） | 指导千万/亿级预算动态调整；通过 PR 固化为认证指标。 |
+| **BV-02** | **异动归因与多维根因自动定位（Guided Skill）** | “昨天毛利率跌了 2.4pp，哪个大区/行业/折扣导致？”沿归因树并行扇出 $\le 12$ 切片 + 无网白名单沙箱跑 `Adtributor / Mix-vs-Rate` | Wave 3 标杆认证 Skill（`skill://sales/revenue_drop_diagnosis@v1`） | 1~2 天排查缩至 **< 15s**，零 LLM 口算，结构+费率偏差 `<1e-6`。 |
+| **BV-03** | **客户流失预警与综合健康度评分** | 跨交易/履约/客诉/图风险 4 阶段骨架对齐加权评分（[`multi_stage_weighted_metric_dag.yaml`](../../schemas/metrics/multi_stage_weighted_metric_dag.yaml)） | Phase 2（Doris DWS 预聚合 + 实时权重重算） | 提前 30~60 天锁定高风险 KA 客户，避免百万级 ARR 流失。 |
+| **BV-04** | **供应链产销存与安全库存模拟** | 半可加库存快照 + 采购在途 + 动销率 + 交期权重多阶段仿真 | Phase 2–3（Doris + Spark） | 降低库存占压 10%~20%，减少核心爆品断货损失。 |
+| **BV-05** | **团伙欺诈与关联网络风控穿透** | 月度全量图特征离线 Spark GraphFrames 算完落 Doris；Phase 3+ 单点 1~2 跳 `SAMPLE` 有界复核 + HBase 画像 | Phase 2（离线图特征） / Phase 3（在线定点图+KV） | 拦截黑产骗补，零超级节点 OOM 与未来黑名单穿越。 |
+| **BV-06** | **销售佣金与阶梯返点 What-If 试算** | 参数化权重/阶梯重算，强校验封闭 `weight_code` 枚举与 `normalize_weights()`，支持反事实 `DROP_BELOW` 名单 | Phase 1–2（Doris + DSL v3 `WHAT_IF_SIMULATION_PLAN`） | 数分钟内完成激励政策沙盘推演，凭证回显实际生效权重。 |
+| **BV-07** | **管理层跨部门口径一键对齐与审计** | 修正版标准权责对账桥：`销售签约净收入 - 当期新增未履约递延 + 前期递延当期履约释放 - 销售渠道返点 - 销项增值税 - 坏账准备 = 财务确认净收入`（残差校验 $\le 0.1\%$） | Phase 2（Doris + `RECONCILIATION_BRIDGE_PLAN` + `skill://finance/margin_bridge_review@v1`） | 终结高管周会口径内耗，所有调节项外键闭合并强制展示残差。 |
+| **BV-08** | **商品/服务全生命周期真实净利（Unit Economics）** | 跨 10+ 表全成本按 GMV/件数权重分摊计算真实净利 | Phase 2–3（Spark 离线精细分摊 -> Doris 即席切片） | 穿透“表面高 GMV 幻觉”，精准识别负毛利出血品类。 |
+| **BV-09** | **A/B 实验深度下钻与护栏指标评估** | 实验分流与转化/退单护栏指标显著性检验（无网白名单统计沙箱） | Phase 3（ClickHouse / Doris + 沙箱） | 防止局部转化虚高掩盖长期留存或退单伤害。 |
+| **BV-10** | **高频探索沉淀为受控生产数仓资产** | 经用户订阅或周级 MPS 提案 -> 生成 SQL/PR -> 人工四眼审批合入 Git -> 回填 DQC 对账 -> 路由热挂载 | Phase 2–3（Git PR + Doris MV / DolphinScheduler） | 释放数据团队 70% 机械取数工单，同时零僵尸 MV 污染风险。 |
+
+### 2.4 面向非技术业务用户的引导式体验与治理场景（UX-01 ~ UX-06，源自 `ADR-0002` Q7 & `ADR-0003`）
+
+| 编号 | 真实用户场景 | 痛点根因 | v3.0 可插拔架构方案（对应插件与波次） |
+| :--- | :--- | :--- | :--- |
+| **UX-01** | **空白对话框综合症与模糊经营提问** | 60%+ 真实提问如“华东最近怎么了？”，用户不懂指标全名与表粒度 | 角色化引导工作台（`GET /workbench/bootstrap`）+ `GUIDED_DISCOVERY` 意图 + **`[P2] ext_guided_skills`** 三大认证技能槽位引导表单（Wave 3）。 |
+| **UX-02** | **早会前 70% 固定高频 KPI 惯性看数** | 每天逼 200 人重复打字重问同一批指标，慢且白烧 LLM 成本 | **`[P4] ext_kpi_launchpad`** 一键预计算 RLS-Safe KPI 卡片（P95 `<100ms`, 0 LLM）+ Card-to-Chat 深度追问（Wave 2）。 |
+| **UX-03** | **每日定时 KPI 同步结果表与自动对齐归因** | 业务需要每日固定结果表留存趋势，且一打开就知道涨跌 Top-K 原因 | **`[P6] ext_kpi_scheduler`** 每日定时写入分析表 `ads_user_kpi_snapshot_d` + PG 索引快照与白名单对齐归因（P95 `<120ms`，计算期+读取期双验 RLS，Wave 2）。 |
+| **UX-04** | **黑盒数字不敢汇报与等待期黑屏焦虑** | 只吐数字或物理表名，业务看不懂口径且无图表可贴周报 | **`[P3] ext_viz_trace`** SSE 实时推送 6 步大白话白盒推导链 + 确定性 ECharts/分页表格/受控导出 + Next Best Action 下钻芯片（Wave 1）。 |
+| **UX-05** | **业务纠偏无法沉淀与跨人污染风险** | 昨天刚改过的业务习惯今天再犯；若直接全局生效又会被单人错误投毒 | **`[P7] ext_correction_gov`** 推导链步级结构化纠偏（禁止弱化 RLS/Mandatory，`FAIL_CLOSED`）→ 个人即刻隔离生效 → 团队/全局四阶四眼审批 + Golden/Shadow Diff + 一键回滚（Wave 2）。 |
+| **UX-06** | **个人常用偏好自动记忆与低频主动异常预警** | 每天重复选口径、异常发现太晚；传统告警无归因造成骚扰疲劳 | **`[P1] ext_user_memory`**（14 天衰减个人记忆 + 集群 CPU $\le 60\%$ 受控预热，Wave 2）+ **`[P5] ext_proactive_insights`**（HDBSCAN 聚类 + 历史 $\ge 30$ 点 STL 检验 + 必带确定性归因 + 每周 $\le 3$ 条反疲劳频控，Wave 3）。 |
 
 ---
 
-### 3.2 四级代价感知路由与并发防打崩状态机（4-Tier Cost-Based Routing & Circuit Breaker）
+## 三、 防打崩核心专题：异构引擎物理红线、四级 CBO 路由与受控资产治理
 
-为了确保**无论多少人同时问数，绝不把底层数据库打崩**，所有通过意图识别与语义编译生成的查询计划，在接触物理引擎前必须经过 **`CBO Guard & Traffic Router`** 的四级分流：
+### 3.1 七大异构存储与计算引擎物理特性与分阶段接入红线表
 
-```
-用户自然语言提问
+> **收敛铁律**：**Phase 1–2（前 6 个月）仅启用 Apache Doris 作为生产唯一在线分析主力引擎**（MySQL 仅限极小主键点查，其余分析数据经 CDC/ETL 汇聚至 Doris）；ClickHouse、HBase、NebulaGraph、Spark Kyuubi 按真实业务 ROI 在 Phase 3+ 通过统一 SPI 逐一接入。
+
+| 引擎类型 | 接入阶段 | 物理特性与 Green Zone | 严禁的 Red Zone（物理隐患） | v3.0 强制工程护栏（对齐 `config/guardrails.yaml`） |
+| :--- | :---: | :--- | :--- | :--- |
+| **Apache Doris 2.1/3.0** | **Phase 1–2 唯一在线主力** | MPP 列存、星型/Colocate Join 强、Async MV、Short-Circuit 点查 | MoW 高频写与高 QPS 读同节点触发 `-235`；Async MV 禁 `ALTER`/禁窗口改写、改写失效静默回扫 DWD；无 GC 僵尸 MV 打爆 Compaction | 按车道同时下发 `workload_group` + Session `exec_mem_limit` + `query_timeout` + 启用 Disk Spill；**读写分离 Resource Tag**；MV 改写失效触发熔断；单底表 MV $\le 10$ + 30 天零命中 GC。 |
+| **ClickHouse 24.8** | **v1 本地 ARM64 默认** / Phase 3 宽表 | 单大宽表向量化极速、原生 ARM64 仅 ~1GB、`windowFunnel`/Bitmap 强 | 多表大 Join 易 `MEMORY_LIMIT_EXCEEDED`；漏 `GLOBAL JOIN` 引分片风暴、加 `GLOBAL JOIN` 致协调节点 OOM；开 `join_use_nulls=1` 拖慢向量化 | v1 本地作同构 OLAP（Doris 方言由 SQLGlot 双目标快照单测 100% 守卫）；生产 Phase 3 限 $\le 2$ 表宽表漏斗/行为分析。 |
+| **MySQL 8.0**（只读从库） | **Phase 1（仅点查）** | 行存事务库、主键/唯一索引点查毫秒级 | 任何分析型 `GROUP BY`、多表大 Join、扫描 $> 10^5$ 行、基于 MySQL JDBC Catalog 建高频 Async MV | **严禁直连主库**；扫描 $> 10^5$ 行硬熔断；所有分析明细（如客诉工单、预算表）经 **Flink CDC 入 Doris**。 |
+| **Hive / Spark (Kyuubi) + Iceberg/Paimon** | **Phase 2–3（L3 异步批）** | PB 级高吞吐、任意复杂清洗 Shuffle、ACID Time-Travel | 在线同步阻塞等待；无分区键全表扫；高并发小 Spark App 占满 YARN/K8s | 全部 L3 走 `root.data_agent.adhoc` 队列（集群容量上限 15%）+ **Kerberos/Ranger 透传**；前台转异步任务卡片。 |
+| **Flink** | **Phase 1–2（仅流式写入）** | 分钟级流式增量状态计算 | 交互式即席查询海量冷数据 | 严格读写分离：仅作 CDC/流式写入 Doris（隔离写 Resource Tag）或 Paimon，不承接在线查询。 |
+| **HBase 2.x** | **Phase 3+（按需 SPI）** | LSM-Tree 按 RowKey 毫秒点查（v1 本地由 `RedisHashKvAdapter` 同构替代） | 全表 Scan、缺 RowKey 编码元数据、50 批高并发 BatchGet 打穿热 Region | 强制在控制面登记 `rowkey_encoder_spec`；仅暴露强类型 `BatchGet`（单批 $\le 1,000$，全局并发 $\le 4$）。 |
+| **NebulaGraph 3.x** | **Phase 3+（按需 SPI）** | 分布式邻接表 1~3 跳定点遍历（v1 本地由 `PgAdjacencyGraphAdapter` 同构替代） | 无锚点全图扫描撞超级节点（度 $10^5$）致 $10^{10}$ 路径 OOM；缺 Tag 限定符与历史快照致未来黑名单穿越 | **月度全量图特征改离线 Spark GraphFrames 算完落 Doris DWS**；在线仅限带起点 `GO 1..2 STEPS ... SAMPLE`（`MAX_HOP <= 3`，边数 $\le 10,000$，去自环 `id($$) != anchor`）。 |
+
+### 3.2 四级代价感知路由与并发防打崩状态机（100% 对齐 `config/guardrails.yaml`）
+
+```text
+经 Gate 1~3 校验通过的 Compiled SQL + UserSecurityContext
    │
    ▼
-[意图识别 & 本体语义编译器] ──> 生成规范化 Semantic AST (含 MetricID, Dimensions, TimeRange, Filters)
-   │
-   ▼
 ┌───────────────────────────────────────────────────────────────────────────────────┐
-│ Tier 0: 语义缓存与预计算精确命中层 (Semantic & MV Cache Layer)                      │
-│ • 计算规范化 AST 指纹: Hash(Tenant_Dept + Metric_DAG_Version + Grain + Filters)    │
-│ • 命中 Redis / Alluxio 语义缓存且在数据新鲜度 SLA 内 ──> 【50ms 内直接返回，零数据库负载】│
+│ L0: 三键合一 RLS-Safe 缓存、预计算 KPI 卡片、每日快照与主键点查车道 (< 200ms)          │
+│ • 唯一安全指纹: sha256(tenant || dsl || rls_scope_hash || clearance || spec_hash   │
+│                       || watermark || engine_id)                                  │
+│ • 命中 Redis 缓存 / 卡片 / 快照 ──> P95 < 100~200ms，0 LLM / 0 OLAP 负载            │
+│ • 同 rls_scope_hash 冷查走 Redis 分布式引用计数 SingleFlight 并发去重合并            │
 └───────────────────────────────────────┬───────────────────────────────────────────┘
-                                        │ Miss
+                                        │ Miss (仅内存统计初筛; 仅灰区限流发 EXPLAIN <=200ms)
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────────┐
-│ Tier 1: 智能物化上卷重写与轻量化 OLAP 在线层 (Roll-up Rewrite & Fast OLAP)         │
-│ • 物化视图匹配器检查: 能否从 DWS/ADS 或 Doris 异步物化视图直接回答？                   │
-│ • 强制注入分区裁剪校验 (Partition Pruning Check): 必须包含 dt/时间分区上界与下界       │
-│ • 调用目标引擎 EXPLAIN 估算代价 Score = w1*ScanBytes + w2*JoinCardinality           │
-│ • 判定标准: 预估扫描 < 5 GB 且 预估耗时 < 3s                                        │
-│ ──> 路由至 Doris / ClickHouse 【Interactive Fast Workload Group】(并发令牌桶: 50 QPS)│
+│ L1: 在线秒级交互式 OLAP 车道 (扫描 < 5,000 万行 且 < 5 GB 且 预估耗时 < 3s)           │
+│ • 路由至 Doris [wg_agent_fast]: CPU 30%, 单查内存 <= 4 GB, 引擎超时 15s, 全局 SLA 15s│
+│ • 令牌桶 <= 50 QPS; 集群 CPU > 80% 时准入阈值自动下调 50% 动态背压                   │
+│ • 透传 query_id = trace_id; 超时/用户中止 1s 内下发物理 KILL QUERY                  │
 └───────────────────────────────────────┬───────────────────────────────────────────┘
-                                        │ 超过 Tier 1 阈值 (如跨多张 DWD 表或扫描 5GB~50GB)
+                                        │ 5,000 万~10 亿行 或 5~50 GB 或 认证 Skill 归因
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────────┐
-│ Tier 2: 中度跨层联邦与降级近似计算层 (Heavy Ad-hoc & Approximate Computing)        │
-│ • 判定标准: 预估扫描 5 GB ~ 50 GB，或涉及跨源联邦 (Doris + MySQL + HBase/Graph)     │
-│ • 保护机制 1 (并发限流): 进入 【Ad-hoc Heavy Workload Group】(并发硬上限: 8 并发，其余排队)│
-│ • 保护机制 2 (算子降级建议): 若为超大基数去重，自动提示或切换为 HLL/Approx_Count_Distinct│
-│ • 保护机制 3 (单查询熔断): 内存硬上限 16GB，执行超时 25s 自动 Kill 并转入 Tier 3      │
+│ L2: 中度计算、Skill 并行归因与 Phase 3+ 受控联邦车道 (全局 <= 8 并发 / 单部门 <= 3)    │
+│ • Doris [wg_agent_heavy]: CPU 20%, 单查内存 <= 16 GB, 超时 60s, 全局 SLA 60s         │
+│ • Skill/RCA 子查询上限 <= 12 且全额计入用户并发槽; 精准财务指标【严禁 HLL 近似降级】    │
+│ • 超时 1s 内物理 KILL QUERY 并引导转入 L3                                           │
 └───────────────────────────────────────┬───────────────────────────────────────────┘
-                                        │ 预估扫描 > 50 GB 或 耗时 > 25s 或 跨 TB 级 Hive/Iceberg
+                                        │ 扫描 > 10 亿行 或 > 50 GB 或 预估耗时 > 60s
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────────┐
-│ Tier 3: 离线重度批计算熔断与异步调度层 (Batch Offload & Text-to-Pipeline)           │
-│ • 【严禁同步直跑！】拦截同步请求，立即向用户返回交互卡片：                              │
-│   “该复杂指标涉及跨 4 张 DWD/DIM 表扫描约 3.2 亿行数据（预估耗时 4 分钟）。           │
-│    您可以选择：① 缩小时间范围至近 7 天立即查看；② 转为后台 Spark 异步计算（完成后飞书推送）；│
-│    ③ 申请将该指标固化为每日定时预计算资产（次日起秒级可查）。”                        │
-│ • 后台走 Kyuubi/Spark 低优先级批处理队列，完全隔离在线 OLAP 资源！                     │
+│ L3: 离线重度批处理熔断层 (严禁同步直跑！P95 < 500ms 拦截，0 物理扫描)                 │
+│ • 立即返回引导卡片：① 缩窄时间窗立即秒查；② 转 Spark/Kyuubi 异步队列（Kerberos/     │
+│   Ranger 透传，容量上限 15%，完成后 IM 推送）；③ 提报周级资产化 PR 提案               │
 └───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
----
+### 3.3 受控“问题即资产（Controlled Question-to-Asset）”演进与五条治理铁律
 
-### 3.3 细碎计算治理与“问题即资产（Question-to-Asset）”演进规范
+1. **统一唯一 MPS 物化收益评分公式**（消除旧文档两套冲突公式）：
+   $$\text{MPS}(P) = \frac{\text{Freq}_{7d}(P) \times \text{AvgCost}(P) \times \text{UserSpread}_{\text{HLL}}(P)}{\text{StorageCost}(P) \times \text{RefreshFreq}(P)}$$
+   *(注：独立用户数采用 HLL 草图支持真实滑动窗口去重，详见 `gov_asset_promotion_pipeline.distinct_user_hll_sketch`)*。
+2. **严控防反噬晋升流（v1–v2 严禁全自动改生产调度与无配额建 MV）**：
+   * **Stage 0（瞬态观测）** → **Stage 1（周级收益提案 `STAGE1_PROPOSAL`）**：校验**单底表 MV 数量 $\le 10$、保留原表全部 RLS 列、合并后基数不反超底表、非 MySQL JDBC 源** → 自动生成 Doris Async MV / dbt SQL 草案与 Git PR；
+   * **Stage 2 / Stage 3（人工四眼审批部署）**：经数仓/业务 Owner 评审合入 Git → 7 天回填分类型数值容差对账（整数精确、金额 `1e-6`、比率 `1e-4`）→ 写入 `spec_hash` 热挂载至四重剪枝路由表；
+   * **自动生命周期 GC**：记录 `last_hit_at` 与 `storage_bytes`，**连续 30 天零命中自动触发 GC 回收**，彻底杜绝僵尸 MV 拖垮 Doris。
 
-您提到一个极其深刻的痛点：**“以前跑批一晚上挂调度器上算好久，现在每个人自然语言查询都涉及复杂或细碎计算，如何把问题和结果变成资产？怎么制定治理规范？”**
-
-我们设计了一套 **三级数据资产晋升飞轮（3-Stage Asset Promotion Flywheel）**，将转瞬即逝的自然语言提问转化为结构化的企业数据资产：
-
-```
-                 ┌─────────────────────────────────────────┐
-                 │  Stage 0: 瞬态问数记录 (Ephemeral Query)  │
-                 │  • 每次成功交付的问数均记录 Semantic AST   │
-                 │    指纹、执行耗时、扫描字节、调用部门       │
-                 └────────────────────┬────────────────────┘
-                                      │
-          触发条件 A: 同一 AST 模式 (忽略时间参数) 7 天内被 >= 3 人/次查询
-          触发条件 B: 单次查询落入 Tier 2 / Tier 3 (扫描 > 10GB 或耗时 > 10s)
-                                      │
-                                      ▼
-                 ┌─────────────────────────────────────────┐
-                 │  Stage 1: 自动语义缓存与虚拟视图候选池     │
-                 │  (Candidate Virtual Asset Pool)         │
-                 │  • 结果集按分区 TTL 自动缓存复用           │
-                 │  • Asset Agent 自动提取公共子图 (Common    │
-                 │    Sub-DAG)，生成《物化收益评估报告》       │
-                 │    ROI = (日均频次 × 单次扫描成本) / 存储成本│
-                 └────────────────────┬────────────────────┘
-                                      │
-          触发条件: ROI 评分 > 阈值 (或业务人员点击“固化为常用指标/订阅日报”)
-                                      │
-                                      ▼
-                 ┌─────────────────────────────────────────┐
-                 │  Stage 2: 准生产物化视图 (Managed MV)     │
-                 │  • 自动生成 Doris Async Materialized View │
-                 │    定义并挂载定时刷新策略 (如每小时/每日凌晨) │
-                 │  • 查询路由表自动更新：后续同类问数透明改写 │
-                 │    直查 MV，耗时从 40s 降至 0.2s！         │
-                 └────────────────────┬────────────────────┘
-                                      │
-          触发条件: 跨部门核心加权复合指标 / 连续 30 天高频使用 / 需进入正式报表
-                                      │
-                                      ▼
-                 ┌─────────────────────────────────────────┐
-                 │  Stage 3: 认证黄金指标与数仓 DWS/ADS 资产 │
-                 │  (Certified Golden Metric & ETL DAG)    │
-                 │  • 自动生成 dbt / Spark SQL 模型代码       │
-                 │  • 自动通过 DolphinScheduler API 注册定时  │
-                 │    调度 DAG（绑定上游 DWD 表血缘依赖与 DQC）│
-                 │  • 注册进 Gravitino & Metric Registry 为  │
-                 │    L1 Certified 黄金指标，全公司授权复用   │
-                 └─────────────────────────────────────────┘
-```
-
-#### 企业智能问数计算与治理五条铁律（Governance Specification）：
-1. **分区必剪原则（Mandatory Partition Pruning）**：任何针对 `DWD/DWS` 分区表（Hive/Iceberg/Doris/ClickHouse）的生成 SQL，若 AST 中不包含明确的时间分区谓词（`dt >= ... AND dt <= ...`），**网关层 100% 拒绝执行**，并由 Clarifier Agent 追问时间窗口或按指标默认窗口（如近 7 天/上月）补齐。
-2. **上卷优先原则（Roll-up Over Raw Detail）**：当用户的分析粒度（Grain）高于或等于某张已认证 `DWS/ADS` 汇总表时，编译器必须绑定 `DWS/ADS` 表，**禁止跨越汇总层直接去扫 `DWD` 明细表**。
-3. **跨层加权解耦原则（Decoupled Weighted Composition）**：涉及超过 3 张表清洗 + 多子指标加权合成的指标，禁止编译为单条嵌套超过 3 层的即时大 SQL；必须拆解为**已物化的基础子指标（Sub-Metrics in DWS） + 轻量级实时加权合成层（On-the-fly Weighting Expression）**。这样业务调整权重系数时只需毫秒级重算顶层公式，无需重扫底层百亿明细。
-4. **读写与资源池硬隔离（Strict Workload Isolation）**：
-   * 在 Doris 中建立 `wg_agent_fast`（CPU 30%, 内存 4GB, 超时 5s）、`wg_agent_heavy`（CPU 20%, 内存 16GB, 超时 25s, 最大并发 8）两个专属资源组，与核心报表组 `wg_bi_prod` 物理/逻辑隔离。
-   * 在 Spark/Yarn 中设立 `root.data_agent.adhoc` 弹性队列，最大容量上限锁死在集群总资源的 15%，绝不挤占核心夜间/白天的生产跑批队列。
-5. **口径实名制与结果溯源签章（Lineage & Receipt Mandate）**：任何通过统一界面返回给业务人员的计算结果，禁止只吐一个孤立数字；必须同步返回**结构化数字凭证（Data Receipt）**：包含所命中的【部门口径空间】、【标准指标编码与计算公式】、【底层物理表名与数据截止快照时间】、【质量校验签章（Certified / Exploratory）】。
+#### 企业智能问数计算与治理五条铁律（v3.0 修订版）：
+1. **分区可推导与 POLA 缺省窗原则**：`meta_physical_dataset` 显式登记 `time_dimension_to_partition` 派生规则，Gate 2 校验业务时间谓词能否确定性推导出物理分区裁剪；若用户口语省略时间窗，按指标 `default_time_window` 直接出数（标 `is_default_applied=true`）并在顶栏提供 `[昨日][近7天][本月][上月]` 一键切换胶囊，严禁冷硬拒答。
+2. **四重门禁上卷原则**：仅当同时满足 `spec_hash_eq AND additivity_compatible AND watermark_ok AND dqc_status == 'PASSED'` 时才允许物化剪枝；对 `COUNT DISTINCT / AVG / RATIO / PERCENTILE` **严禁跨粒度上卷**；任一不满足自动 `prune_fallback` 并写入回执。
+3. **骨架对齐与解耦加权原则**：跨多层多子指标加权 DAG 必须以权威实体骨架集 `LEFT JOIN` 各预聚合子指标并声明 `missing_row_default`，权重覆盖一律经封闭枚举与纯函数 `normalize_weights()` 校验后注入顶层重算。
+4. **多维资源隔离与物理取消原则**：Doris 严格隔离 `wg_agent_fast`（30% CPU / 4 GB / 15s）与 `wg_agent_heavy`（20% CPU / 16 GB / 60s / 8 并发），同步下发 Session 限额与 Spill，并隔离 MoW 读写 Resource Tag；全链路透传 `query_id = trace_id` 保障 1s 内物理 `KILL QUERY`。
+5. **渐进白盒推导与三级凭证原则**：所有交付结果强制附带 6 步大白话白盒推导链与结构化 `Verifiable Data Receipt`（明确区分 `CERTIFIED` / `EXPLORATORY` / `PARTIAL_NOT_READY`、逐指标水位、`applied_effective_weights`、`applied_correction_ids` 与 `degradations[]`，零静默降级）。

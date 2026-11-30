@@ -1,119 +1,397 @@
 # ============================================================================
-# 企业本体注册中心 (NEOR) 跨部门“同词异义”口径定义与对账桥接示例
-# 核心作用：解决同一个物理库/数仓下，销售部、商业化部、财务部对“净收入”、“核心客户”口径定义截然不同的核心痛点
+# 企业本体注册中心 (NEOR) 跨部门“同词异义”口径定义与对账桥接规范 (v3.0 SSOT)
+# 修复清单 (依据 ADR-0002):
+#   - P0-2: 全部可空列加减法强制包裹 COALESCE(col, 0)；统一商业化返点减项公式；废除硬编码 min_val: 0 误杀合法跨月大额退货
+#   - P0-8: 商业化高频指标与核心客户客群物理共置 Apache Doris (消灭 Doris<->CK 单查撕裂)；滚动 30 天客群显式声明快照对齐策略；SCD2 强制半开区间 [eff_start, eff_end) 兼容 eff_end IS NULL；财务锁账未就绪强制 ABSTAIN_NULL 严禁补 0
+#   - P0-9: 修正跨部门会计对账桥恒等式（补齐 + prior_deferred_revenue_released 前期递延当期释放、对齐同域同账期、全量外键注册全部调节项 URI、增加残差校验 <= 0.1%）
+#   - P0-7/P0-11: 全面统一 URI 为 dim://（废除 dim_filter://）；同义词按域作用域隔离并附负证据
+# 配置真源声明: Git YAML 为唯一语义配置真源，PG 控制面仅作编译后只读索引
 # ============================================================================
 
-ontology_version: "2.0"
+ontology_version: "3.0"
 gravitino_metalake: "enterprise_prod_metalake"
+primary_online_engine: "doris_prod_01"
 
 # 1. 统一业务实体对象 (Ontology Entities)
 entities:
   - entity_uri: "entity://enterprise/customer"
+    domain_id: "executive_cross_domain"
     cn_name: "企业客户/商户"
     primary_key_semantic: "customer_uid"
-    synonyms: ["客户", "商户", "广告主", "签约甲方", "KA客户"]
+    # 显式声明跨物理表的统一实体主键映射 (消灭 customer_id / advertiser_id / merchant_id 隐式漂移)
+    cross_domain_key_mapping:
+      sales: "customer_id"
+      monetization: "advertiser_id"
+      finance: "customer_id"
+      merchant_ops: "merchant_id"
+    # 同义词按域作用域隔离，严禁跨域无条件共享导致检索串域
+    domain_scoped_synonyms:
+      sales: ["客户", "签约甲方", "KA客户", "大客户"]
+      monetization: ["广告主", "投放客户", "商业化商户"]
+      finance: ["结算主体", "集团客户", "应收客户"]
     backing_tables:
       - gravitino_uri: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
+        engine_id: "doris_prod_01"
         pk_column: "customer_id"
-        scd_type: "SCD2_RANGE"
+        scd_type: "SCD2_HALF_OPEN"
         valid_from_col: "eff_start_dt"
         valid_to_col: "eff_end_dt"
+        valid_interval_semantics: "HALF_OPEN_NULL_CURRENT"
+        # 等价 SQL 规则: fact.biz_dt >= dim.eff_start_dt AND (dim.eff_end_dt IS NULL OR fact.biz_dt < dim.eff_end_dt)
       - gravitino_uri: "gravitino://enterprise_prod_metalake/hbase_catalog/profile/hbase_customer_profile_wide"
+        engine_id: "hbase_profile_01"
+        enabled_from_phase: "PHASE_3"
         pk_column: "rowkey_cust_id"
-        engine_type: "HBASE"
+        rowkey_encoder_spec: "SHA256_SALT_2BYTE + ':' + customer_id"
 
-# 2. 跨部门同名异义维度与客群切片 (Namespaced Semantic Segments)
+# 2. 跨部门同名异义维度与客群切片 (全部统一 dim:// 命名空间 + 快照对齐契约)
 dimensions_and_segments:
-  # 2.1 销售部定义的“核心客户”
-  - dim_uri: "dim_filter://sales/core_customer"
+  # 2.1 通用行业与大区维度 (支持低基数枚举倒排 Value Linking)
+  - dim_uri: "dim://sales/sales_region"
+    dim_code: "sales_region"
+    cn_name: "销售大区"
+    domain_id: "sales"
+    entity_uri: "entity://enterprise/customer"
+    dim_type: "CATEGORICAL"
+    target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
+    physical_expr: "region_code"
+    temporal_join_policy: "AS_WAS"
+    cardinality_tier: "LOW_LE_50K"
+    value_index_enabled: true
+    rls_protected_column: true
+    business_definition: "销售大区编码（如 CN_EAST=华东大区, CN_SOUTH=华南大区），支持 AS_WAS 历史拉链回溯"
+
+  - dim_uri: "dim://sales/industry_lvl1"
+    dim_code: "industry_lvl1"
+    cn_name: "一级行业"
+    domain_id: "sales"
+    entity_uri: "entity://enterprise/customer"
+    dim_type: "CATEGORICAL"
+    target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
+    physical_expr: "industry_lvl1_code"
+    temporal_join_policy: "AS_WAS"
+    cardinality_tier: "LOW_LE_50K"
+    value_index_enabled: true
+    business_definition: "内部一级行业编码（如 IND_BEAUTY_04=化妆品及个护，简称'美妆'）"
+
+  # 2.2 销售部定义的“核心客户”
+  - dim_uri: "dim://sales/core_customer"
     dim_code: "core_customer"
     cn_name: "核心客户"
     domain_id: "sales"
+    entity_uri: "entity://enterprise/customer"
+    dim_type: "PREDEFINED_SEGMENT_FILTER"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
-    filter_expression: "annual_contract_amount >= 1000000 AND contract_status = 'ACTIVE' AND is_strategic_ka = 1"
+    grain_columns: ["customer_id", "eff_start_dt"]
+    snapshot_alignment_policy: "AS_WAS_SCD2_HALF_OPEN"
+    value_index_enabled: false
+    filter_expression_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "annual_contract_amount", operator: "GTE", value: 1000000 }
+        - { node_type: "COMPARISON", col: "contract_status", operator: "EQ", value: "ACTIVE" }
+        - { node_type: "COMPARISON", col: "is_strategic_ka", operator: "EQ", value: 1 }
+    negative_evidence:
+      - "非广告日均消耗阈值（广告消耗门槛属商业化部口径）"
+      - "非财务信用评级与累计确认收入门槛（属财务部口径）"
     business_definition: "【销售部口径】年度框架签约总金额 >= 100 万元且在约的战略 KA 客户"
 
-  # 2.2 商业化部定义的“核心客户”
-  - dim_uri: "dim_filter://monetization/core_customer"
+  # 2.3 商业化部定义的“核心客户” (与商业化净收入物理共置 Doris + 快照对齐防 30x 笛卡尔积)
+  - dim_uri: "dim://monetization/core_customer"
     dim_code: "core_customer"
     cn_name: "核心客户"
     domain_id: "monetization"
+    entity_uri: "entity://enterprise/customer"
+    dim_type: "PREDEFINED_SEGMENT_FILTER"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_ad_advertiser_30d"
-    filter_expression: "avg_daily_ad_spend_30d >= 50000 AND account_risk_flag = 0"
-    business_definition: "【商业化广告部口径】近 30 天日均广告消耗 >= 5 万元且无风控违规的活跃广告主"
+    grain_columns: ["advertiser_id", "stat_date"]
+    snapshot_alignment_policy: "MATCH_QUERY_PERIOD_END_SNAPSHOT"
+    snapshot_date_column: "stat_date"
+    value_index_enabled: false
+    filter_expression_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "avg_daily_ad_spend_30d", operator: "GTE", value: 50000 }
+        - { node_type: "COMPARISON", col: "account_risk_flag", operator: "EQ", value: 0 }
+    negative_evidence:
+      - "非年度框架签约额（属销售部口径）"
+    business_definition: "【商业化广告部口径】截至查询期末快照日，近 30 天日均广告消耗 >= 5 万元且无风控违规的活跃广告主（按查询期末快照对齐，杜绝日期笛卡尔积与幸存者偏差）"
 
-  # 2.3 财务部定义的“核心客户”
-  - dim_uri: "dim_filter://finance/core_customer"
+  # 2.4 财务部定义的“核心客户”
+  - dim_uri: "dim://finance/core_customer"
     dim_code: "core_customer"
     cn_name: "核心客户"
     domain_id: "finance"
+    entity_uri: "entity://enterprise/customer"
+    dim_type: "PREDEFINED_SEGMENT_FILTER"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_ar_ledger_m"
-    filter_expression: "ytd_recognized_revenue >= 5000000 AND credit_rating IN ('AAA', 'AA')"
-    business_definition: "【财务部口径】本年累计权责确认收入 >= 500 万元且信用评级为 AA 及以上的集团客户"
+    grain_columns: ["customer_id", "accounting_period_month"]
+    snapshot_alignment_policy: "MATCH_QUERY_PERIOD_END_SNAPSHOT"
+    snapshot_date_column: "accounting_period_month"
+    value_index_enabled: false
+    filter_expression_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "ytd_recognized_revenue", operator: "GTE", value: 5000000 }
+        - { node_type: "COMPARISON", col: "credit_rating", operator: "IN", value: ["AAA", "AA"] }
+    negative_evidence:
+      - "非销售签约额或广告日消耗口径"
+    business_definition: "【财务部口径】截至查询会计期本年累计权责确认收入 >= 500 万元且信用评级为 AA 及以上的集团客户"
 
-# 3. 跨部门同名异义核心指标 (Namespaced Metrics)
+# 3. 跨部门同名异义核心指标及对账桥全量注册调节项指标 (全部物理共置 Doris + COALESCE NULL 防护)
 metrics:
   # 3.1 销售部“净收入”
   - metric_uri: "metric://sales/net_revenue@v1"
     metric_code: "net_revenue"
     cn_name: "净收入"
     domain_id: "sales"
+    certification_tier: "TIER_A_CERTIFIED"
     additivity: "ADDITIVE"
     source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_sales_contract_daily"
-    mandatory_filter: "is_deleted = 0 AND order_env = 'PROD' AND approval_status = 'APPROVED'"
-    measure_expression: "SUM(signed_contract_amt_tax_incl - commercial_discount_amt - canceled_refund_amt)"
+    engine_id: "doris_prod_01"
     time_dimension: "sign_date"
-    business_formula_doc: "销售部净收入 = 含税已批签约合同额 - 商业折扣额 - 撤单退货冲红额（按合同签署日统计）"
+    partition_derivation_rule: "dt = DATE(sign_date)"
+    not_ready_policy: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "is_deleted", operator: "EQ", value: 0 }
+        - { node_type: "COMPARISON", col: "order_env", operator: "EQ", value: "PROD" }
+        - { node_type: "COMPARISON", col: "approval_status", operator: "EQ", value: "APPROVED" }
+    measure_expression: >
+      SUM(
+        COALESCE(signed_contract_amt_tax_incl, 0.0)
+        - COALESCE(commercial_discount_amt, 0.0)
+        - COALESCE(canceled_refund_amt, 0.0)
+      )
+    business_formula_doc: "销售部净收入 = 含税已批签约合同额 - 商业折扣额 - 撤单退货冲红额（按合同签署日统计，可空扣减项统一按 0 处理）"
+    negative_evidence:
+      - "非广告实时消耗口径（属商业化部）"
+      - "非权责发生制锁账确认口径（属财务部）"
     sanity_bounds:
-      min_val: 0
+      allow_negative_adjustment: true
+      baseline_key: ["metric_uri", "grain", "filter_sig", "window_type", "seasonality_dow_dom"]
       max_zscore_drift: 4.0
+      cold_start_min_points: 30
 
-  # 3.2 商业化部“净收入”
+  # 3.2 商业化部“净收入” (已物理共置 Doris，消除 Doris<->CK 跨引擎撕裂，统一减返点符号)
   - metric_uri: "metric://monetization/net_revenue@v2"
     metric_code: "net_revenue"
     cn_name: "净收入"
     domain_id: "monetization"
+    certification_tier: "TIER_A_CERTIFIED"
     additivity: "ADDITIVE"
-    source_dataset: "gravitino://enterprise_prod_metalake/clickhouse_catalog/dws/dws_ad_billing_consume_d"
-    mandatory_filter: "is_spam_traffic = 0 AND account_type != 'INTERNAL_TEST'"
-    measure_expression: "SUM(cash_consume_amt + credit_consume_amt - agency_rebate_amt - traffic_channel_share_amt)"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_ad_billing_consume_d"
+    engine_id: "doris_prod_01"
     time_dimension: "consume_date"
-    business_formula_doc: "商业化净收入 = 广告现金消耗 + 赠款消耗 - 代理商返点冲抵 - 流量联盟分成（按实际竞价消耗日统计，已剔除作弊流量）"
+    partition_derivation_rule: "dt = DATE(consume_date)"
+    not_ready_policy: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "is_spam_traffic", operator: "EQ", value: 0 }
+        - { node_type: "COMPARISON", col: "account_type", operator: "NEQ", value: "INTERNAL_TEST" }
+    measure_expression: >
+      SUM(
+        COALESCE(cash_consume_amt, 0.0)
+        + COALESCE(credit_consume_amt, 0.0)
+        - COALESCE(agency_rebate_amt, 0.0)
+        - COALESCE(traffic_channel_share_amt, 0.0)
+      )
+    business_formula_doc: "商业化净收入 = 广告现金消耗 + 赠款消耗 - 代理商返点扣减 - 流量联盟分成（按实际竞价消耗日统计，已剔除作弊流量）"
+    negative_evidence:
+      - "非线下大客框架签约额（属销售部）"
+      - "非财务 GAAP 锁账确认收入（属财务部）"
     sanity_bounds:
-      min_val: 0
+      allow_negative_adjustment: true
+      baseline_key: ["metric_uri", "grain", "filter_sig", "window_type", "seasonality_dow_dom"]
       max_zscore_drift: 3.5
+      cold_start_min_points: 30
 
-  # 3.3 财务部“净收入”
+  # 3.3 财务部“净收入” (显式锁账就绪检查：未锁账期严禁滤空返 0，强制 ABSTAIN_NULL)
   - metric_uri: "metric://finance/net_revenue@v1"
     metric_code: "net_revenue"
     cn_name: "净收入"
     domain_id: "finance"
+    certification_tier: "TIER_A_CERTIFIED"
     additivity: "ADDITIVE"
     source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_recognized_revenue_m"
-    mandatory_filter: "audit_status = 'LOCKED' AND ledger_book = 'GAAP_CN'"
-    measure_expression: "SUM(recognized_gross_rev - output_vat_tax - bad_debt_provision_amt)"
+    engine_id: "doris_prod_01"
     time_dimension: "accounting_period_month"
-    business_formula_doc: "财务部净收入 = 权责发生制已履约确认收入 - 销项增值税 - 计提坏账准备（按财务锁账会计期统计）"
+    partition_derivation_rule: "stat_month = accounting_period_month"
+    readiness_check:
+      require_partition_lock_status: "LOCKED"
+      on_not_ready: "ABSTAIN_NULL"           # 严禁因 audit_status='LOCKED' 滤出 0 行而展示 0
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "audit_status", operator: "EQ", value: "LOCKED" }
+        - { node_type: "COMPARISON", col: "ledger_book", operator: "EQ", value: "GAAP_CN" }
+    measure_expression: >
+      SUM(
+        COALESCE(recognized_gross_rev, 0.0)
+        - COALESCE(output_vat_tax, 0.0)
+        - COALESCE(bad_debt_provision_amt, 0.0)
+      )
+    business_formula_doc: "财务部净收入 = 权责发生制已履约确认收入 - 销项增值税 - 计提坏账准备（按已锁账会计期统计；未锁账期明确标 DATA_NOT_READY 严禁补 0）"
+    negative_evidence:
+      - "非销售签约日口径或商业化消耗日口径"
     sanity_bounds:
-      min_val: 0
+      allow_negative_adjustment: true
+      baseline_key: ["metric_uri", "grain", "filter_sig", "window_type", "seasonality_dow_dom"]
       max_zscore_drift: 3.0
+      cold_start_min_points: 30
 
-# 4. 跨部门口径自动对账桥 (Reconciliation Bridge: 供高管一键对齐三部门数据 Gap)
+  # 3.4 跨部门对账桥调节项指标 (全部显式注册，保证外键与血缘 100% 闭合)
+  - metric_uri: "metric://finance/unperformed_deferred_revenue@v1"
+    metric_code: "unperformed_deferred_revenue"
+    cn_name: "当期新增未履约转入递延收入"
+    domain_id: "finance"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_revenue_bridge_m"
+    engine_id: "doris_prod_01"
+    time_dimension: "accounting_period_month"
+    partition_derivation_rule: "stat_month = accounting_period_month"
+    not_ready_policy: "ABSTAIN_NULL"
+    readiness_check:
+      require_partition_lock_status: "LOCKED"
+      on_not_ready: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "audit_status", operator: "EQ", value: "LOCKED" }
+        - { node_type: "COMPARISON", col: "ledger_book", operator: "EQ", value: "GAAP_CN" }
+    measure_expression: "SUM(COALESCE(new_unperformed_deferred_amt, 0.0))"
+    business_formula_doc: "当期已签约但尚未履约、转入递延收入负债科目的合同含税净额"
+    sanity_bounds: { allow_negative_adjustment: false, max_zscore_drift: 4.0, cold_start_min_points: 30 }
+
+  - metric_uri: "metric://finance/prior_deferred_revenue_released@v1"
+    metric_code: "prior_deferred_revenue_released"
+    cn_name: "前期递延收入当期履约释放"
+    domain_id: "finance"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_revenue_bridge_m"
+    engine_id: "doris_prod_01"
+    time_dimension: "accounting_period_month"
+    partition_derivation_rule: "stat_month = accounting_period_month"
+    not_ready_policy: "ABSTAIN_NULL"
+    readiness_check:
+      require_partition_lock_status: "LOCKED"
+      on_not_ready: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "audit_status", operator: "EQ", value: "LOCKED" }
+        - { node_type: "COMPARISON", col: "ledger_book", operator: "EQ", value: "GAAP_CN" }
+    measure_expression: "SUM(COALESCE(prior_deferred_released_amt, 0.0))"
+    business_formula_doc: "历史会计期已签约递延、并在本会计期完成履约而转入当期确认收入的正向释放金额"
+    sanity_bounds: { allow_negative_adjustment: false, max_zscore_drift: 4.0, cold_start_min_points: 30 }
+
+  - metric_uri: "metric://sales/channel_rebate_accrued@v1"
+    metric_code: "channel_rebate_accrued"
+    cn_name: "销售渠道返点计提冲减"
+    domain_id: "sales"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_revenue_bridge_m"
+    engine_id: "doris_prod_01"
+    time_dimension: "accounting_period_month"
+    partition_derivation_rule: "stat_month = accounting_period_month"
+    not_ready_policy: "ABSTAIN_NULL"
+    readiness_check:
+      require_partition_lock_status: "LOCKED"
+      on_not_ready: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "audit_status", operator: "EQ", value: "LOCKED" }
+        - { node_type: "COMPARISON", col: "ledger_book", operator: "EQ", value: "GAAP_CN" }
+    measure_expression: "SUM(COALESCE(sales_channel_rebate_amt, 0.0))"
+    business_formula_doc: "与销售签约收入同业务域、同会计期对齐的渠道/代理商返点计提冲减额"
+    sanity_bounds: { allow_negative_adjustment: false, max_zscore_drift: 4.0, cold_start_min_points: 30 }
+
+  - metric_uri: "metric://finance/vat_tax_deduction@v1"
+    metric_code: "vat_tax_deduction"
+    cn_name: "价税分离销项增值税扣减"
+    domain_id: "finance"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_revenue_bridge_m"
+    engine_id: "doris_prod_01"
+    time_dimension: "accounting_period_month"
+    partition_derivation_rule: "stat_month = accounting_period_month"
+    not_ready_policy: "ABSTAIN_NULL"
+    readiness_check:
+      require_partition_lock_status: "LOCKED"
+      on_not_ready: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "audit_status", operator: "EQ", value: "LOCKED" }
+        - { node_type: "COMPARISON", col: "ledger_book", operator: "EQ", value: "GAAP_CN" }
+    measure_expression: "SUM(COALESCE(output_vat_tax, 0.0))"
+    business_formula_doc: "含税确认收入价税分离扣减的销项增值税额"
+    sanity_bounds: { allow_negative_adjustment: false, max_zscore_drift: 4.0, cold_start_min_points: 30 }
+
+  - metric_uri: "metric://finance/bad_debt_provision@v1"
+    metric_code: "bad_debt_provision"
+    cn_name: "应收账款坏账准备计提"
+    domain_id: "finance"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_revenue_bridge_m"
+    engine_id: "doris_prod_01"
+    time_dimension: "accounting_period_month"
+    partition_derivation_rule: "stat_month = accounting_period_month"
+    not_ready_policy: "ABSTAIN_NULL"
+    readiness_check:
+      require_partition_lock_status: "LOCKED"
+      on_not_ready: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children:
+        - { node_type: "COMPARISON", col: "audit_status", operator: "EQ", value: "LOCKED" }
+        - { node_type: "COMPARISON", col: "ledger_book", operator: "EQ", value: "GAAP_CN" }
+    measure_expression: "SUM(COALESCE(bad_debt_provision_amt, 0.0))"
+    business_formula_doc: "按会计准则对逾期应收账款计提的当期坏账准备金额"
+    sanity_bounds: { allow_negative_adjustment: true, max_zscore_drift: 4.0, cold_start_min_points: 30 }
+
+# 4. 跨部门口径自动对账桥 (修正权责发生制会计恒等式 + 残差强校验)
 reconciliation_bridges:
-  - bridge_id: "bridge://enterprise/net_revenue_sales_to_finance"
-    concept_name: "销售签约净收入至财务确认净收入对账桥"
+  - bridge_id: "bridge://enterprise/net_revenue_sales_to_finance@v1"
+    concept_name: "销售签约净收入至财务确认净收入标准权责对账桥"
     left_metric: "metric://sales/net_revenue@v1"
     right_metric: "metric://finance/net_revenue@v1"
+    time_axis_alignment_rule:
+      alignment_period_grain: "MONTH"
+      alignment_dimension: "accounting_period_month"
+      note: "全部调节项严格对齐同一锁账会计期与同一销售合同业务域，消除跨时间轴与跨业务域混算黑洞"
     bridge_equation: >
       metric://sales/net_revenue@v1
       - metric://finance/unperformed_deferred_revenue@v1
-      - metric://monetization/agency_rebate_accrued@v1
+      + metric://finance/prior_deferred_revenue_released@v1
+      - metric://sales/channel_rebate_accrued@v1
       - metric://finance/vat_tax_deduction@v1
       - metric://finance/bad_debt_provision@v1
       = metric://finance/net_revenue@v1
+    diff_component_uris:
+      - { uri: "metric://finance/unperformed_deferred_revenue@v1", sign: -1 }
+      - { uri: "metric://finance/prior_deferred_revenue_released@v1", sign: 1 }
+      - { uri: "metric://sales/channel_rebate_accrued@v1", sign: -1 }
+      - { uri: "metric://finance/vat_tax_deduction@v1", sign: -1 }
+      - { uri: "metric://finance/bad_debt_provision@v1", sign: -1 }
+    residual_check:
+      formula: "ABS((LHS - RHS) / NULLIF(ABS(RHS), 0.0))"
+      max_abs_ratio: 0.001
+      on_exceed: "BLOCK_CERTIFIED_AND_EXPOSE_UNEXPLAINED_RESIDUAL"
     explanation_template: >
-      【跨部门口径对账报告】销售部汇报净收入为 {{sales_val}}，财务部确认净收入为 {{fin_val}}，总差额 {{gap_val}} 的构成为：
-      1. 尚未履约完毕转入递延收入（待后续月份确认）：{{deferred_val}}；
-      2. 商业化渠道返点计提冲减：{{rebate_val}}；
-      3. 价税分离销项增值税扣减：{{vat_val}}；
-      4. 逾期应收账款坏账准备计提：{{bad_debt_val}}。
+      【跨部门口径标准权责对账报告（会计期 {{accounting_period}}）】
+      销售部签约净收入为 {{sales_val}}，财务部锁账确认净收入为 {{fin_val}}，净差额 {{gap_val}} 的完整构成如下：
+      1. (-) 当期新签尚未履约转入递延收入：-{{deferred_new_val}}；
+      2. (+) 前期递延收入当期履约释放：+{{deferred_released_val}}；
+      3. (-) 销售渠道返点计提冲减：-{{rebate_val}}；
+      4. (-) 价税分离销项增值税扣减：-{{vat_val}}；
+      5. (-) 逾期应收账款坏账准备计提：-{{bad_debt_val}}；
+      6. (±) 未解释残差 (Unexplained Residual)：{{residual_val}}（占比 {{residual_pct}}，校验阈值 <= 0.1%）。

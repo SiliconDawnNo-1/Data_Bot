@@ -1,21 +1,42 @@
-# Data_Bot：企业级智能问数 Multi-Agent 平台（架构设计与规范交付库）
+# Data_Bot：企业级智能问数平台（v3.0 全局统一事实来源 SSOT 架构与契约库）
 
-> **底座架构**：`deepseek-ai/deepseek-harness` (Cordis 微内核 + Super-agent `Router/Worker` 双层编排) + `apache/gravitino` (统一元数据湖与跨域权限治理) + `dbt-labs/metricflow` & 自研 `Weighted DAG Compiler` (声明式语义与跨层加权计算图编译器)
+> **当前基线**：**v3.0（Unified Production & Local-First Baseline，2026-11-30）** — 已全量合入 [`ADR-0002`](docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md) 与 [`ADR-0003`](docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md) 全部评审裁决，消除历史文档间全部契约冲突与代数硬伤，作为后续编码开发的唯一事实基准。  
+> **收敛技术底座**：**单一 Python 3.11+ 模块化单体核心（Core Kernel）+ 7 插件可插拔增强环（Python `Protocol` SPI + Feature Flags）** + **单趟 `SQLGlot` IR 确定性语义与加权 DAG 编译器** + **`Apache Gravitino 1.0`（单向物理元数据与 Tag 真源）** + **`Apache Doris 2.1/3.0`（Phase 1–2 唯一主力在线引擎；v1 本地 OrbStack 同构验证）** + **可选极薄 `deepseek-harness` 接入壳（`--profile with-dsh`）**。
 
-本项目旨在为拥有复杂多业务域、多源异构存储与计算引擎（**MySQL、Hive、HBase、ClickHouse、Apache Doris、Spark、Flink、数据湖 Iceberg/Paimon、图数据库 NebulaGraph**）的企业，构建一套**“跨部门同词异义 100% 确定性消歧、跨层（DWD/DIM/DWS）加权指标自动编排、高并发四级 CBO 路由防打崩、即时问数自动沉淀为调度资产（Text-to-Pipeline）、零人工审查下交付准确率 $\ge 99\%$”**的生产级智能问数（Data Agent）系统。
+本项目致力于为企业构建一套 **“跨部门同词异义校准消歧、跨层（DWD/DIM/DWS/ADS）骨架对齐加权计算、三键合一零跨权高并发防打崩、面向非技术业务用户的引导式体验与白盒推导、双层四眼记忆纠偏治理”** 的生产级智能问数（Data Agent）系统：
+- **可证伪准确率标准**：面向 Owner 签字的封闭集 `TIER_A_CERTIFIED` 指标，交付 **独立非循环 Oracle 准确率 Wilson 95% 置信下界 $\ge 95.0\%$**（冲刺 **97.0%–98.5%**）+ 透明的 **5%–15% 引导澄清/安全弃权预算**，并按 `metric × intent` 分层公开覆盖率。
+- **零大集群本地起步**：通过 OrbStack 同构底座（ARM64 默认 `local-lite ~4.3 GB` / x86_64 全真 `--profile doris ~7.3 GB`）+ 含 10 类埋点陷阱的确定性合成数据与独立 Oracle + 18 条 CI 必绿红队硬门禁，开箱验证端到端闭环。
 
 ---
 
-## 核心架构交付物索引（Phase 0: 总体架构、场景、调研与契约设计）
+## 一、 全局唯一事实来源（SSOT）归属声明
+
+开发过程中严禁在代码或子文档中复制、猜测或另定义冲突阈值与契约；各维度唯一真源如下：
+
+| 事实维度 | 唯一权威真源路径 | 说明 |
+| :--- | :--- | :--- |
+| **工程原则与架构红线** | [`CLAUDE.md`](CLAUDE.md) | KISS / YAGNI / TDD / DRY / SOLID / Modularity / POLA 与核心红线 |
+| **全部阈值、车道 SLA、并发与降级矩阵** | [`config/guardrails.yaml`](config/guardrails.yaml) | L0–L3 阈值、消歧权重、四重剪枝、隐私 $k$/支配规则、引擎红线、故障降级 |
+| **运行时 Profile、意图面与 7 插件开关** | [`config/feature_flags.yaml`](config/feature_flags.yaml) | `local_lite`/`local_doris`/`with_dsh`、v1 4 类意图、Wave 1~3 插件与故障策略 |
+| **意图识别 5 步流水线与 DSL v3 契约** | [`schemas/intent/canonical_metric_query_dsl_v3.schema.json`](schemas/intent/canonical_metric_query_dsl_v3.schema.json) | Draft 2020-12 封闭 Schema（替代废弃 v2）、跨步引用闭包、判别联合体 |
+| **核心与增强控制面 PG 16 DDL** | [`schemas/sql_ddl/01_data_agent_control_plane_ddl.sql`](schemas/sql_ddl/01_data_agent_control_plane_ddl.sql)<br>[`schemas/sql_ddl/02_data_agent_enhancements_ddl.sql`](schemas/sql_ddl/02_data_agent_enhancements_ddl.sql) | 核心 19 表（按天分区审计表、基线/水位/配额/组织树）+ 增强 13 表 + 分析快照表 |
+| **本体、对账桥与跨层加权 DAG 示范** | [`schemas/ontology/enterprise_domain_ontology_example.yaml`](schemas/ontology/enterprise_domain_ontology_example.yaml)<br>[`schemas/metrics/multi_stage_weighted_metric_dag.yaml`](schemas/metrics/multi_stage_weighted_metric_dag.yaml) | 无 NULL 湮灭、无 0 单满分、半开区间 SCD2、残差闭合权责对账桥 |
+| **CI 18 条红队门禁与 L1–L4 验收标准** | [`schemas/testing/redteam_and_boundary_acceptance_spec.yaml`](schemas/testing/redteam_and_boundary_acceptance_spec.yaml) | `RT-01`~`RT-18` 硬门禁、10 类合成数据陷阱、4 类标准测试账号与性能基线 |
+
+---
+
+## 二、 核心架构与规范交付物全量索引（建议按序号阅读）
 
 | 序号 | 交付物路径 | 核心内容摘要 |
-| :--- | :--- | :--- |
-| **01** | [`docs/architecture/00-master-architecture-blueprint.md`](docs/architecture/00-master-architecture-blueprint.md) | **总技术架构蓝图**：7 层企业级融合架构全景图、收敛技术栈选型表、完整 Monorepo 项目目录结构、端到端主流程时序图与跨引擎联邦/资产晋升流程图。 |
-| **02** | [`docs/scenarios/01-scenarios-and-resource-matrix.md`](docs/scenarios/01-scenarios-and-resource-matrix.md) | **第一性原理与 3×Top 10 场景矩阵**：4 条第一性原理公理推导；**高频场景 Top 10、未解决好痛点场景 Top 10、业务价值最大场景 Top 10**（含数据量级与引擎消耗）；7 大异构引擎 CRUD/计算边界红线表、四级 CBO 防打崩路由网关与 `Question-to-Asset` 资产晋升规范。 |
-| **03** | [`docs/architecture/02-top10-architecture-qa.md`](docs/architecture/02-top10-architecture-qa.md) | **Top 10 核心痛点专家子 Agent 深度对答实录**：针对同词异义三维消歧公式、跨层 DAG 防扇出编译、5ms CBO 代价模型与 SingleFlight、Text-to-Pipeline MPS 评分、99%+ 五道栅栏与 1% 保形弃权、跨四源 Arrow/Bitmap 联邦、5 步意图契约、OpenAI 模式代码逆向蒸馏、MLS/RLS/CLS/$k$-匿名差分隐私、DeepSeek-Harness 确定性 FSM 防发散的完整工程解答。 |
-| **04** | [`docs/research/03-industry-and-opensource-research.md`](docs/research/03-industry-and-opensource-research.md) | **全球五大标杆与三大开源底座深度调研报告**：深度剖析 **OpenAI In-house Data Agent、Databricks Unity Catalog Metric Views & Genie、Palantir Ontology、Google Looker Semantic Layer、xAI Grok Data Bot**，以及 **`deepseek-harness`（含公众号《Super-agent 设计探索》）**、**`dbt-labs/metricflow`**、**`apache/gravitino`** 源码级机制与接入裁决。 |
-| **05** | [`docs/architecture/04-functional-modules-and-verification.md`](docs/architecture/04-functional-modules-and-verification.md) | **功能模块详细设计、意图识别验收与四阶段落地路径**：6 大核心模块接口契约、顶级入口“五步原子意图识别”真实场景走查与量化验收标准、四大技术路线优缺点对比、零人工审查 99%+ 验证闭环及 16 周四阶段分批实施路线图。 |
-| **06** | [`schemas/sql_ddl/01_data_agent_control_plane_ddl.sql`](schemas/sql_ddl/01_data_agent_control_plane_ddl.sql) | **核心元数据库完整 DDL（15 张表）**：涵盖部门命名空间、用户安全上下文、四维权限策略、异构引擎特征与统计直方图、企业本体（NEOR）、跨层加权指标 DAG 节点、跨部门对账桥、Harness 强类型黑板审计日志、保形弃权快审工单、物化资产自动晋升与代码逆向蒸馏任务表。 |
-| **07** | [`schemas/intent/canonical_metric_query_dsl_v2.schema.json`](schemas/intent/canonical_metric_query_dsl_v2.schema.json) | **意图识别五步原子流水线 JSON Schema 契约**：定义 Step 1（时间/指代）-> Step 2（意图/槽位）-> Step 3（本体/枚举值链接）-> Step 4（三态门控消歧）-> Step 5（`CanonicalMetricQueryDSL`）的强类型验收标准。 |
-| **08** | [`schemas/ontology/enterprise_domain_ontology_example.yaml`](schemas/ontology/enterprise_domain_ontology_example.yaml) | **跨部门同词异义本体定义与对账桥 YAML**：示范销售部、商业化部、财务部在同一数仓下对“核心客户”、“净收入”的命名空间隔离定义及高管一键对账桥公式。 |
-| **09** | [`schemas/metrics/multi_stage_weighted_metric_dag.yaml`](schemas/metrics/multi_stage_weighted_metric_dag.yaml) | **跨层（DWD->DIM->DWS->ADS）多子指标清洗与权重合成 DAG YAML**：示范横跨 Iceberg、Hive、MySQL、NebulaGraph、Doris 的 4 阶段有序清洗、防扇出子指标预聚合、SCD2 动态行业权重对齐、综合加权合成与 DolphinScheduler 定时调度绑定。 |
+| :---: | :--- | :--- |
+| **01** | [`docs/architecture/00-master-architecture-blueprint.md`](docs/architecture/00-master-architecture-blueprint.md) | **总技术架构蓝图 (v3.0)**：稳定内核 + 7 插件可插拔增强环全景图、收敛技术栈裁决、Monorepo 目录树、端到端主流程时序、Local-First 初始化与 Phase 3+ 受控演进图。 |
+| **02** | [`docs/scenarios/01-scenarios-and-resource-matrix.md`](docs/scenarios/01-scenarios-and-resource-matrix.md) | **第一性原理、场景矩阵与防打崩治理 (v3.0)**：4 条第一性原理、3×Top 10 业务场景 + 6 类引导式体验场景（`UX-01`~`UX-06`）、7 引擎分阶段红线、四级 CBO 路由与受控人工审批资产治理铁律。 |
+| **03** | [`docs/architecture/02-top10-architecture-qa.md`](docs/architecture/02-top10-architecture-qa.md) | **核心架构痛点深度方案 (Top 10 + 1, v3.0)**：同词异义与防公司级误锁、骨架对齐加权 DAG、QCRG 与物理取消、受控资产化、四道校验栅栏与 $\ge 95\%$ Wilson 验收、Phase 3+ 有界联邦、因果 2-Stage 意图、草案态蒸馏、子查询 RLS 与支配隐私、Python 单体 Host FSM 及引导式 UX 增强环。 |
+| **04** | [`docs/research/03-industry-and-opensource-research.md`](docs/research/03-industry-and-opensource-research.md) | **全球五大标杆与三大开源底座现实边界调研 (v3.0)**：OpenAI / Databricks / Palantir / Looker / xAI 关键能力落地映射，以及 `deepseek-harness`、`dbt-labs/metricflow`、`apache/gravitino` 源码级真实边界裁决。 |
+| **05** | [`docs/architecture/04-functional-modules-and-verification.md`](docs/architecture/04-functional-modules-and-verification.md) | **功能模块边界、REST/SSE 契约、验证金字塔与实施路线 (v3.0)**：6 核心模块 + 7 扩展插件韧性矩阵、旗舰复杂问句因果走查、L1–L4 验证金字塔、Local-First 分阶段实施路径与前 6 个月 Explicit Non-Goals。 |
+| **06** | [`config/guardrails.yaml`](config/guardrails.yaml) & [`config/feature_flags.yaml`](config/feature_flags.yaml) | **全局统一运行时护栏与特性开关真源**：单一维护所有车道阈值、SLA、预算、隐私基数、引擎红线、故障降级矩阵与 Wave 1~3 插件配置。 |
+| **07** | [`schemas/intent/canonical_metric_query_dsl_v3.schema.json`](schemas/intent/canonical_metric_query_dsl_v3.schema.json) | **意图五步流水线封闭契约 (DSL v3)**：强约束 `additionalProperties: false`、`gate != AUTO_LOCKED ⇒ step5 == null`、`per_metric_time`、递归 `where_predicates`/`NOT_EXISTS`、`having_predicates`、`counterfactual_spec` 与 `GuidedFallbackPayload`。 |
+| **08** | [`schemas/sql_ddl/01_data_agent_control_plane_ddl.sql`](schemas/sql_ddl/01_data_agent_control_plane_ddl.sql)<br>[`schemas/sql_ddl/02_data_agent_enhancements_ddl.sql`](schemas/sql_ddl/02_data_agent_enhancements_ddl.sql) | **PostgreSQL 16 + `pgvector` 全套生产级 DDL（19 核心表 + 13 增强表 + 分析快照表）**：按天/按月声明式分区、分区安全逻辑引用、结构化 JSONB RLS、拆列 CLS、分层统计基线、分区水位、配额账本、记忆/技能/KPI 卡片/定时快照/步级纠偏与四眼审批表。 |
+| **09** | [`schemas/ontology/enterprise_domain_ontology_example.yaml`](schemas/ontology/enterprise_domain_ontology_example.yaml)<br>[`schemas/metrics/multi_stage_weighted_metric_dag.yaml`](schemas/metrics/multi_stage_weighted_metric_dag.yaml) | **企业本体与跨层加权指标 DAG 黄金示范 YAML (v3.0)**：全部 `COALESCE` 防护、商业化共置 Doris、半开区间 SCD2、残差闭合权责对账桥、骨架左联防 99.9% NULL 湮灭、0 单高客诉判 0 分与纯函数权重归一化。 |
+| **10** | [`schemas/testing/redteam_and_boundary_acceptance_spec.yaml`](schemas/testing/redteam_and_boundary_acceptance_spec.yaml) | **CI 硬门禁对抗与验收规范**：统一 `RT-01`~`RT-18` 18 条 CI 必绿用例、10 类合成数据陷阱、4 类标准测试身份与 L1–L4 性能/Chaos 基线。 |
+| **11** | [`docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md`](docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md)<br>[`docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md`](docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md) | **已审批合入的架构决策记录（Accepted & Merged）**：完整保留 Multi-Agent 深度架构评审证据链、引导体验/治理/SPI 详细协议与 OrbStack 本地拓扑规范。 |
