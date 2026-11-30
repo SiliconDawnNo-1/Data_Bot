@@ -1,0 +1,170 @@
+# ============================================================================
+# 跨层 (DWD -> DIM -> DWS -> ADS) 多阶段数据清洗、子指标计算与权重综合合成 DAG 规范
+# 核心作用：解决用户痛点“有的指标需要横跨 dwd dim dws 等多张表不同字段进行有序的逻辑计算，
+#          先数据清洗 -> 算很多子指标 -> 赋对应权重 -> 综合算最终指标 -> 设定调度周期”
+# ============================================================================
+
+dag_spec_version: "2.0"
+metric_uri: "metric://enterprise_ops/merchant_comprehensive_health_score@v3"
+cn_name: "核心商户综合健康度加权指数"
+domain_id: "sales"
+certification_tier: "TIER_A_CERTIFIED"
+
+# 1. 目标输出粒度与默认调度策略
+output_grain: ["merchant_id", "stat_month"]
+time_dimension: "stat_month"
+schedule_policy:
+  scheduler_engine: "DOLPHINSCHEDULER"
+  project_name: "AI_Managed_Data_Assets"
+  cron_expression: "0 30 2 * * ?"         # 每日凌晨 02:30 在上游 DWD 完成后自动跑批物化
+  sla_deadline_time: "06:00"
+  materialized_target_table: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_merchant_health_score_m"
+
+# 2. 有向无环计算图 (Ordered Multi-Stage Computation DAG)
+stages:
+  # --------------------------------------------------------------------------
+  # Stage 1: DWD 层跨源原始明细有序清洗与异常值剔除 (Data Cleansing & Deduplication)
+  # --------------------------------------------------------------------------
+  - node_id: "stage1_dwd_clean_trade_orders"
+    dw_layer: "DWD"
+    source_table: "gravitino://enterprise_prod_metalake/iceberg_catalog/dwd/dwd_trade_order_detail_di"
+    engine_hint: "SPARK_OR_DORIS_EXTERNAL"
+    primary_key_guard: ["order_id"]
+    partition_filter_required: true
+    cleansing_rules:
+      - rule_name: "剔除刷单、测试单与秒退异常单"
+        predicate: "is_deleted = 0 AND order_env = 'PROD' AND risk_fraud_flag = 0 AND pay_amount > 0"
+      - rule_name: "极端离群值截断 (Winsorization P99.5)"
+        transform_expr: "LEAST(pay_amount, 5000000.0) AS cleaned_pay_amount"
+
+  - node_id: "stage1_dwd_clean_fulfillment_logs"
+    dw_layer: "DWD"
+    source_table: "gravitino://enterprise_prod_metalake/hive_catalog/dwd/dwd_logistics_fulfillment_di"
+    primary_key_guard: ["waybill_id"]
+    partition_filter_required: true
+    cleansing_rules:
+      - rule_name: "剔除不可抗力疫情/天气豁免延迟单"
+        predicate: "is_valid = 1 AND force_majeure_exempt = 0"
+
+  - node_id: "stage1_dwd_clean_cs_complaints"
+    dw_layer: "DWD"
+    source_table: "gravitino://enterprise_prod_metalake/mysql_catalog/crm_prod/dwd_cs_complaint_ticket"
+    primary_key_guard: ["ticket_id"]
+    cleansing_rules:
+      - rule_name: "仅保留经判责属实的商户责任一级/二级客诉"
+        predicate: "ruling_result = 'MERCHANT_FAULT' AND severity_level IN (1, 2)"
+
+  - node_id: "stage1_graph_risk_propagation"
+    dw_layer: "GRAPH_FEATURE"
+    source_table: "gravitino://enterprise_prod_metalake/nebula_catalog/risk_graph/merchant_relation_network"
+    engine_hint: "NEBULAGRAPH"
+    graph_query_template: >
+      MATCH (m:merchant)-[e:share_device|share_bank_account*1..2]-(black:merchant)
+      WHERE black.is_blacklisted == true AND m.stat_month == '${stat_month}'
+      RETURN m.merchant_id AS merchant_id, COUNT(DISTINCT black) AS black_neighbor_cnt
+
+  # --------------------------------------------------------------------------
+  # Stage 2: DWS 层多子指标独立聚合与归一化 (Sub-Metrics Pre-Aggregation)
+  # 【核心铁律】：每个子指标必须在各自分支先对齐到 ["merchant_id", "stat_month"] 粒度！
+  #              绝不允许跨事实表先 Join 后聚合，100% 根治 Fan-out 扇出膨胀！
+  # --------------------------------------------------------------------------
+  - node_id: "stage2_dws_submetric_gmv_growth_score"
+    dw_layer: "DWS"
+    depends_on: ["stage1_dwd_clean_trade_orders"]
+    output_grain: ["merchant_id", "stat_month"]
+    # 若该 DWS 表已被每日调度物化，编译器自动剪枝跳过 Stage 1 扫描！
+    materialized_checkpoint: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_merchant_trade_summary_m"
+    sub_metrics:
+      - code: "valid_order_cnt"
+        expr: "COUNT(DISTINCT order_id)"
+      - code: "cleaned_net_gmv"
+        expr: "SUM(cleaned_pay_amount - refund_amount)"
+      - code: "repurchase_user_rate"
+        expr: "COUNT(DISTINCT CASE WHEN user_month_order_seq >= 2 THEN buyer_id END) * 1.0 / NULLIF(COUNT(DISTINCT buyer_id), 0)"
+      - code: "norm_growth_subscore"
+        description: "交易与复购活跃度标准化子得分 (0~100)"
+        expr: "LEAST(100.0, GREATEST(0.0, (LN(GREATEST(cleaned_net_gmv, 1.0)) / LN(1000000.0)) * 60.0 + repurchase_user_rate * 40.0))"
+
+  - node_id: "stage2_dws_submetric_fulfillment_score"
+    dw_layer: "DWS"
+    depends_on: ["stage1_dwd_clean_fulfillment_logs"]
+    output_grain: ["merchant_id", "stat_month"]
+    materialized_checkpoint: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_merchant_fulfillment_m"
+    sub_metrics:
+      - code: "on_time_delivery_rate"
+        expr: "SUM(CASE WHEN actual_deliver_hours <= promised_hours THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(waybill_id), 0)"
+      - code: "norm_fulfillment_subscore"
+        description: "履约及时率标准化子得分 (0~100)"
+        expr: "ROUND(COALESCE(on_time_delivery_rate, 0.95) * 100.0, 2)"
+
+  - node_id: "stage2_dws_submetric_service_penalty_score"
+    dw_layer: "DWS"
+    depends_on: ["stage1_dwd_clean_cs_complaints", "stage2_dws_submetric_gmv_growth_score"]
+    join_strategy: "PRE_AGG_LEFT_JOIN_ON_GRAIN"
+    output_grain: ["merchant_id", "stat_month"]
+    materialized_checkpoint: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_merchant_service_quality_m"
+    sub_metrics:
+      - code: "complaint_per_1k_orders"
+        expr: "COALESCE(COUNT(DISTINCT ticket_id), 0) * 1000.0 / NULLIF(MAX(valid_order_cnt), 0)"
+      - code: "norm_service_subscore"
+        description: "服务质量正向子得分 (每千单客诉越低分越高，0~100)"
+        expr: "GREATEST(0.0, 100.0 - COALESCE(complaint_per_1k_orders, 0.0) * 15.0)"
+
+  - node_id: "stage2_dws_submetric_graph_safety_score"
+    dw_layer: "DWS"
+    depends_on: ["stage1_graph_risk_propagation"]
+    output_grain: ["merchant_id", "stat_month"]
+    sub_metrics:
+      - code: "norm_graph_safety_subscore"
+        description: "图谱关联风控安全子得分 (关联黑产节点越多扣分越多，0~100)"
+        expr: "GREATEST(0.0, 100.0 - COALESCE(black_neighbor_cnt, 0) * 25.0)"
+
+  # --------------------------------------------------------------------------
+  # Stage 3: DIM 层多维属性与动态行业权重维表对齐 (Dimension & Dynamic Weights Join)
+  # 支持按不同行业/商户等级赋予不同的子指标权重，并严格遵守 SCD Type 2 历史拉链时态
+  # --------------------------------------------------------------------------
+  - node_id: "stage3_dim_industry_weight_alignment"
+    dw_layer: "DIM"
+    source_table: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_merchant_industry_weight_scd2"
+    temporal_join_policy: "AS_WAS"        # 按考核月份当时的历史行业分类与权重政策匹配
+    scd2_condition: "stat_month BETWEEN eff_start_month AND eff_end_month"
+    exposed_dimensions:
+      - "industry_lvl1_name"
+      - "sales_region_code"
+      - "merchant_tier"
+    exposed_weight_columns:
+      - col: "w_growth"
+        default_val: 0.35
+      - col: "w_fulfillment"
+        default_val: 0.25
+      - col: "w_service"
+        default_val: 0.25
+      - col: "w_safety"
+        default_val: 0.15
+
+  # --------------------------------------------------------------------------
+  # Stage 4: ADS 层多子指标加权综合合成 (Final Weighted Composite Synthesis)
+  # 支持用户在自然语言提问时传入 weight_override_params 进行 What-if 沙盘推演
+  # --------------------------------------------------------------------------
+  - node_id: "stage4_ads_weighted_final_synthesis"
+    dw_layer: "ADS"
+    depends_on:
+      - "stage2_dws_submetric_gmv_growth_score"
+      - "stage2_dws_submetric_fulfillment_score"
+      - "stage2_dws_submetric_service_penalty_score"
+      - "stage2_dws_submetric_graph_safety_score"
+      - "stage3_dim_industry_weight_alignment"
+    join_strategy: "GRAIN_ALIGNED_STAR_JOIN"
+    output_grain: ["merchant_id", "stat_month"]
+    allow_runtime_weight_override: true
+    composite_formula_ast: >
+      ROUND(
+        (norm_growth_subscore      * COALESCE(:override_w_growth,      w_growth,      0.35)) +
+        (norm_fulfillment_subscore * COALESCE(:override_w_fulfillment, w_fulfillment, 0.25)) +
+        (norm_service_subscore     * COALESCE(:override_w_service,     w_service,     0.25)) +
+        (norm_graph_safety_subscore* COALESCE(:override_w_safety,      w_safety,      0.15)),
+        2
+      )
+    sanity_assertions:
+      - "final_score >= 0.0 AND final_score <= 100.0"
+      - "ABS((COALESCE(:override_w_growth, w_growth) + COALESCE(:override_w_fulfillment, w_fulfillment) + COALESCE(:override_w_service, w_service) + COALESCE(:override_w_safety, w_safety)) - 1.0) < 0.001"

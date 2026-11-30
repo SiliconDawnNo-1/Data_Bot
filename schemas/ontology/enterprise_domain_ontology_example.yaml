@@ -1,0 +1,119 @@
+# ============================================================================
+# 企业本体注册中心 (NEOR) 跨部门“同词异义”口径定义与对账桥接示例
+# 核心作用：解决同一个物理库/数仓下，销售部、商业化部、财务部对“净收入”、“核心客户”口径定义截然不同的核心痛点
+# ============================================================================
+
+ontology_version: "2.0"
+gravitino_metalake: "enterprise_prod_metalake"
+
+# 1. 统一业务实体对象 (Ontology Entities)
+entities:
+  - entity_uri: "entity://enterprise/customer"
+    cn_name: "企业客户/商户"
+    primary_key_semantic: "customer_uid"
+    synonyms: ["客户", "商户", "广告主", "签约甲方", "KA客户"]
+    backing_tables:
+      - gravitino_uri: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
+        pk_column: "customer_id"
+        scd_type: "SCD2_RANGE"
+        valid_from_col: "eff_start_dt"
+        valid_to_col: "eff_end_dt"
+      - gravitino_uri: "gravitino://enterprise_prod_metalake/hbase_catalog/profile/hbase_customer_profile_wide"
+        pk_column: "rowkey_cust_id"
+        engine_type: "HBASE"
+
+# 2. 跨部门同名异义维度与客群切片 (Namespaced Semantic Segments)
+dimensions_and_segments:
+  # 2.1 销售部定义的“核心客户”
+  - dim_uri: "dim_filter://sales/core_customer"
+    dim_code: "core_customer"
+    cn_name: "核心客户"
+    domain_id: "sales"
+    target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
+    filter_expression: "annual_contract_amount >= 1000000 AND contract_status = 'ACTIVE' AND is_strategic_ka = 1"
+    business_definition: "【销售部口径】年度框架签约总金额 >= 100 万元且在约的战略 KA 客户"
+
+  # 2.2 商业化部定义的“核心客户”
+  - dim_uri: "dim_filter://monetization/core_customer"
+    dim_code: "core_customer"
+    cn_name: "核心客户"
+    domain_id: "monetization"
+    target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_ad_advertiser_30d"
+    filter_expression: "avg_daily_ad_spend_30d >= 50000 AND account_risk_flag = 0"
+    business_definition: "【商业化广告部口径】近 30 天日均广告消耗 >= 5 万元且无风控违规的活跃广告主"
+
+  # 2.3 财务部定义的“核心客户”
+  - dim_uri: "dim_filter://finance/core_customer"
+    dim_code: "core_customer"
+    cn_name: "核心客户"
+    domain_id: "finance"
+    target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_ar_ledger_m"
+    filter_expression: "ytd_recognized_revenue >= 5000000 AND credit_rating IN ('AAA', 'AA')"
+    business_definition: "【财务部口径】本年累计权责确认收入 >= 500 万元且信用评级为 AA 及以上的集团客户"
+
+# 3. 跨部门同名异义核心指标 (Namespaced Metrics)
+metrics:
+  # 3.1 销售部“净收入”
+  - metric_uri: "metric://sales/net_revenue@v1"
+    metric_code: "net_revenue"
+    cn_name: "净收入"
+    domain_id: "sales"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_sales_contract_daily"
+    mandatory_filter: "is_deleted = 0 AND order_env = 'PROD' AND approval_status = 'APPROVED'"
+    measure_expression: "SUM(signed_contract_amt_tax_incl - commercial_discount_amt - canceled_refund_amt)"
+    time_dimension: "sign_date"
+    business_formula_doc: "销售部净收入 = 含税已批签约合同额 - 商业折扣额 - 撤单退货冲红额（按合同签署日统计）"
+    sanity_bounds:
+      min_val: 0
+      max_zscore_drift: 4.0
+
+  # 3.2 商业化部“净收入”
+  - metric_uri: "metric://monetization/net_revenue@v2"
+    metric_code: "net_revenue"
+    cn_name: "净收入"
+    domain_id: "monetization"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/clickhouse_catalog/dws/dws_ad_billing_consume_d"
+    mandatory_filter: "is_spam_traffic = 0 AND account_type != 'INTERNAL_TEST'"
+    measure_expression: "SUM(cash_consume_amt + credit_consume_amt - agency_rebate_amt - traffic_channel_share_amt)"
+    time_dimension: "consume_date"
+    business_formula_doc: "商业化净收入 = 广告现金消耗 + 赠款消耗 - 代理商返点冲抵 - 流量联盟分成（按实际竞价消耗日统计，已剔除作弊流量）"
+    sanity_bounds:
+      min_val: 0
+      max_zscore_drift: 3.5
+
+  # 3.3 财务部“净收入”
+  - metric_uri: "metric://finance/net_revenue@v1"
+    metric_code: "net_revenue"
+    cn_name: "净收入"
+    domain_id: "finance"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_recognized_revenue_m"
+    mandatory_filter: "audit_status = 'LOCKED' AND ledger_book = 'GAAP_CN'"
+    measure_expression: "SUM(recognized_gross_rev - output_vat_tax - bad_debt_provision_amt)"
+    time_dimension: "accounting_period_month"
+    business_formula_doc: "财务部净收入 = 权责发生制已履约确认收入 - 销项增值税 - 计提坏账准备（按财务锁账会计期统计）"
+    sanity_bounds:
+      min_val: 0
+      max_zscore_drift: 3.0
+
+# 4. 跨部门口径自动对账桥 (Reconciliation Bridge: 供高管一键对齐三部门数据 Gap)
+reconciliation_bridges:
+  - bridge_id: "bridge://enterprise/net_revenue_sales_to_finance"
+    concept_name: "销售签约净收入至财务确认净收入对账桥"
+    left_metric: "metric://sales/net_revenue@v1"
+    right_metric: "metric://finance/net_revenue@v1"
+    bridge_equation: >
+      metric://sales/net_revenue@v1
+      - metric://finance/unperformed_deferred_revenue@v1
+      - metric://monetization/agency_rebate_accrued@v1
+      - metric://finance/vat_tax_deduction@v1
+      - metric://finance/bad_debt_provision@v1
+      = metric://finance/net_revenue@v1
+    explanation_template: >
+      【跨部门口径对账报告】销售部汇报净收入为 {{sales_val}}，财务部确认净收入为 {{fin_val}}，总差额 {{gap_val}} 的构成为：
+      1. 尚未履约完毕转入递延收入（待后续月份确认）：{{deferred_val}}；
+      2. 商业化渠道返点计提冲减：{{rebate_val}}；
+      3. 价税分离销项增值税扣减：{{vat_val}}；
+      4. 逾期应收账款坏账准备计提：{{bad_debt_val}}。

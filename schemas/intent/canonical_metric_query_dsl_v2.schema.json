@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://databot.enterprise.internal/schemas/intent/canonical_metric_query_dsl_v2.json",
+  "title": "EnterpriseDataAgentIntentPipelineContracts",
+  "description": "顶级入口：意图识别与企业本体解析五步原子流水线强类型 JSON Schema 契约（可独立量化验收）",
+  "type": "object",
+  "required": [
+    "trace_id",
+    "user_security_context",
+    "step1_temporal_coref",
+    "step2_intent_slots",
+    "step3_ontology_grounding",
+    "step4_disambiguation_gate",
+    "step5_canonical_dsl"
+  ],
+  "properties": {
+    "trace_id": {
+      "type": "string",
+      "description": "全局唯一请求追踪 ID"
+    },
+    "user_security_context": {
+      "type": "object",
+      "description": "由 IAM/SSO 注入的不可篡改调用者身份与部门权限上下文",
+      "required": ["user_id", "primary_domain_id", "sensitivity_clearance", "rls_org_scope"],
+      "properties": {
+        "user_id": { "type": "string" },
+        "primary_dept_id": { "type": "string" },
+        "primary_domain_id": {
+          "type": "string",
+          "enum": ["sales", "monetization", "finance", "supply_chain", "growth", "risk_control", "executive_cross_domain"]
+        },
+        "secondary_domains": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sensitivity_clearance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "rls_org_scope": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "step1_temporal_coref": {
+      "type": "object",
+      "description": "Step 1: 指代消解与时间锚点确定性归一化契约 (验收红线: 时间转换准确率=100%, 指代还原>=98.5%)",
+      "required": ["raw_query", "rewritten_query", "time_anchors", "is_follow_up"],
+      "properties": {
+        "raw_query": { "type": "string" },
+        "rewritten_query": { "type": "string" },
+        "is_follow_up": { "type": "boolean" },
+        "resolved_entities_from_history": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "time_anchors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["raw_phrase", "start_date", "end_date", "grain", "calendar_type"],
+            "properties": {
+              "raw_phrase": { "type": "string" },
+              "start_date": { "type": "string", "format": "date" },
+              "end_date": { "type": "string", "format": "date" },
+              "grain": { "type": "string", "enum": ["MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"] },
+              "calendar_type": { "type": "string", "enum": ["NATURAL_CALENDAR", "FISCAL_CALENDAR", "PROMOTION_WINDOW"] },
+              "comparison_offset": { "type": "string", "enum": ["NONE", "YOY", "MOM", "WOW", "DOD"] }
+            }
+          }
+        }
+      }
+    },
+    "step2_intent_slots": {
+      "type": "object",
+      "description": "Step 2: 分析意图分类与语法槽位抽取契约 (验收红线: 分类Macro-F1>=99%, 槽位召回率>=99.5%)",
+      "required": ["intent_type", "raw_metric_mentions", "raw_dimension_mentions", "raw_filter_mentions"],
+      "properties": {
+        "intent_type": {
+          "type": "string",
+          "enum": [
+            "METRIC_QUERY",
+            "MULTI_DIM_DRILL_DOWN",
+            "ANOMALY_ROOT_CAUSE",
+            "FUNNEL_CONVERSION",
+            "ENTITY_360_PROFILE",
+            "GRAPH_RELATION_PENETRATION",
+            "WHAT_IF_WEIGHT_SIMULATION",
+            "CROSS_DEPT_RECONCILIATION",
+            "PIPELINE_ASSET_SUBSCRIPTION",
+            "METADATA_LINEAGE_QA",
+            "OUT_OF_SCOPE"
+          ]
+        },
+        "explicit_domain_hint": {
+          "type": ["string", "null"],
+          "description": "用户是否在句中显式指明部门口径，如'按财务口径'"
+        },
+        "raw_metric_mentions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "raw_dimension_mentions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "raw_filter_mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["field_hint", "operator", "raw_value"],
+            "properties": {
+              "field_hint": { "type": "string" },
+              "operator": { "type": "string", "enum": ["EQ", "NEQ", "IN", "NOT_IN", "GT", "GTE", "LT", "LTE", "BETWEEN", "TAG_MATCH"] },
+              "raw_value": { "type": "string" }
+            }
+          }
+        },
+        "weight_override_params": {
+          "type": "object",
+          "description": "当用户在提问中动态调整加权指标的子指标权重时提取的参数",
+          "additionalProperties": { "type": "number" }
+        }
+      }
+    },
+    "step3_ontology_grounding": {
+      "type": "object",
+      "description": "Step 3: 企业本体绑定与枚举值倒排字典链接契约 (验收红线: Top-1绑定>=99%, 枚举值捏造幻觉率=0%)",
+      "required": ["metric_candidates", "bound_dimensions", "bound_filters"],
+      "properties": {
+        "metric_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["raw_mention", "metric_uri", "domain_id", "prior_score", "score_breakdown"],
+            "properties": {
+              "raw_mention": { "type": "string" },
+              "metric_uri": { "type": "string", "pattern": "^metric://[a-z0-9_]+/[a-z0-9_]+@v[0-9]+$" },
+              "domain_id": { "type": "string" },
+              "prior_score": { "type": "number" },
+              "score_breakdown": {
+                "type": "object",
+                "properties": {
+                  "w1_dept_match": { "type": "number" },
+                  "w2_explicit_hint": { "type": "number" },
+                  "w3_dim_cooccurrence": { "type": "number" },
+                  "mls_permission_allowed": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "bound_dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["raw_mention", "dim_uri", "domain_id", "temporal_join_mode"],
+            "properties": {
+              "raw_mention": { "type": "string" },
+              "dim_uri": { "type": "string", "pattern": "^dim://[a-z0-9_]+/[a-z0-9_]+$" },
+              "domain_id": { "type": "string" },
+              "temporal_join_mode": { "type": "string", "enum": ["AS_IS", "AS_WAS"] }
+            }
+          }
+        },
+        "bound_filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dim_uri", "operator", "db_verified_values", "value_link_source"],
+            "properties": {
+              "dim_uri": { "type": "string" },
+              "operator": { "type": "string" },
+              "db_verified_values": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "value_link_source": {
+                "type": "string",
+                "enum": ["EXACT_DICT_MATCH", "SYNONYM_MAPPING", "PREDEFINED_SEGMENT_MACRO"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "step4_disambiguation_gate": {
+      "type": "object",
+      "description": "Step 4: 三态口径消歧门控与粒度拓扑校验契约 (验收红线: 歧义漏报率<0.1%, 非法粒度拦截率=100%)",
+      "required": ["gate_decision", "score_delta", "grain_compatibility_status"],
+      "properties": {
+        "gate_decision": {
+          "type": "string",
+          "enum": ["AUTO_LOCKED", "REQUIRE_USER_CLARIFICATION", "HARD_REJECT_GRAIN_MISMATCH", "HARD_REJECT_PERMISSION"]
+        },
+        "locked_domain_id": { "type": ["string", "null"] },
+        "score_delta": {
+          "type": "number",
+          "description": "Top-1 与 Top-2 候选口径得分差 Delta = S(m1) - S(m2)，阈值 >= 3.0 方可 AUTO_LOCKED"
+        },
+        "grain_compatibility_status": {
+          "type": "string",
+          "enum": ["COMPATIBLE_DIRECT", "COMPATIBLE_VIA_BRIDGE", "INCOMPATIBLE_CHASM_TRAP"]
+        },
+        "clarification_card_payload": {
+          "type": ["object", "null"],
+          "description": "当 gate_decision == REQUIRE_USER_CLARIFICATION 时返回给前端渲染的交互式口径选择卡片数据"
+        }
+      }
+    },
+    "step5_canonical_dsl": {
+      "type": ["object", "null"],
+      "description": "Step 5: 规范化语义查询契约 (唯一可进入 MetricFlow/DAG Compiler 的强类型输入，零物理 SQL 拼接)",
+      "required": ["dsl_version", "locked_metrics", "group_by_dims", "time_window", "filter_ast", "lineage_watermark"],
+      "properties": {
+        "dsl_version": { "type": "string", "const": "2.0" },
+        "locked_metrics": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^metric://[a-z0-9_]+/[a-z0-9_]+@v[0-9]+$" }
+        },
+        "group_by_dims": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^dim://[a-z0-9_]+/[a-z0-9_]+$" }
+        },
+        "time_window": {
+          "type": "object",
+          "required": ["start_date", "end_date", "grain"],
+          "properties": {
+            "start_date": { "type": "string" },
+            "end_date": { "type": "string" },
+            "grain": { "type": "string" }
+          }
+        },
+        "filter_ast": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "weight_overrides": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        },
+        "lineage_watermark": {
+          "type": "object",
+          "required": ["department_name", "formula_summary", "temporal_mode"],
+          "properties": {
+            "department_name": { "type": "string" },
+            "formula_summary": { "type": "string" },
+            "temporal_mode": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
