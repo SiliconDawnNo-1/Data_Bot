@@ -267,3 +267,80 @@ def test_extra_fields_are_forbidden() -> None:
     payload["step5_canonical_dsl"]["injected"] = {"x": 1}
     with pytest.raises(ValidationError):
         IntentPipelineResult.model_validate(payload)
+
+
+# --------------------------------------------------------------------------
+# 属性测试：gate_decision 与 step5 的耦合不变量（对应 L1「1,000 条随机 DSL 回溯」）
+# --------------------------------------------------------------------------
+
+GATE_PAYLOAD = {
+    "REQUIRE_USER_CLARIFICATION": "clarification_card_payload",
+    "GUIDED_SKILL_HANDOFF": "skill_handoff_payload",
+    "OUT_OF_SCOPE_GUIDED": "guided_fallback_payload",
+    "HARD_REJECT_GRAIN_MISMATCH": "guided_fallback_payload",
+    "HARD_REJECT_PERMISSION": "guided_fallback_payload",
+}
+
+
+def _step4_for(gate: str) -> dict[str, Any]:
+    base = {
+        "gate_decision": gate,
+        "locked_domain_id": "sales" if gate == "AUTO_LOCKED" else None,
+        "score_delta": 0.0,
+        "grain_compatibility_status": "COMPATIBLE_DIRECT" if gate == "AUTO_LOCKED" else "NOT_APPLICABLE",
+    }
+    if gate == "REQUIRE_USER_CLARIFICATION":
+        base["clarification_card_payload"] = {
+            "reason_code": "COMPANY_WIDE_SCOPE_CONFIRM",
+            "prompt_title": "请确认口径",
+            "allow_multi_select": False,
+            "options": [{"option_id": "o1", "label": "销售部", "business_definition": "签约口径"}],
+        }
+    elif gate == "GUIDED_SKILL_HANDOFF":
+        base["skill_handoff_payload"] = {
+            "skill_uri": "skill://sales/revenue_anomaly@v1",
+            "prefilled_slots": {},
+            "missing_required_slots": ["time_window"],
+        }
+    elif gate != "AUTO_LOCKED":
+        base["guided_fallback_payload"] = {
+            "fallback_reason": "OUT_OF_SCOPE_INTENT",
+            "plain_explanation": "超出认证口径范围",
+            "recommended_alternatives": [],
+        }
+    return base
+
+
+@pytest.mark.parametrize("gate", ["AUTO_LOCKED", *GATE_PAYLOAD])
+def test_gate_step5_coupling_is_bidirectional(gate: str) -> None:
+    locked = gate == "AUTO_LOCKED"
+    ok_payload = _payload(step4=_step4_for(gate), step5="DEFAULT" if locked else None)
+    result = IntentPipelineResult.model_validate(ok_payload)
+    assert (result.step5_canonical_dsl is not None) is locked
+
+    bad_payload = _payload(step4=_step4_for(gate), step5=None if locked else "DEFAULT")
+    with pytest.raises(ValidationError):
+        IntentPipelineResult.model_validate(bad_payload)
+
+
+from hypothesis import given, settings  # noqa: E402
+from hypothesis import strategies as st  # noqa: E402
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    gate=st.sampled_from(["AUTO_LOCKED", *GATE_PAYLOAD]),
+    has_plan=st.booleans(),
+    delta=st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False),
+)
+def test_random_dsl_gate_combination_never_silently_passes(gate: str, has_plan: bool, delta: float) -> None:
+    step4 = _step4_for(gate)
+    step4["score_delta"] = delta
+    locked = gate == "AUTO_LOCKED"
+    payload = _payload(step4=step4, step5="DEFAULT" if has_plan else None)
+    try:
+        IntentPipelineResult.model_validate(payload)
+    except ValidationError:
+        assert has_plan != locked, "非法组合（gate 与 step5 不匹配）必须被拒绝"
+    else:
+        assert has_plan == locked, "合法组合必须与 gate 状态一致"

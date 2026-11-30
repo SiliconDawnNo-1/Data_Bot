@@ -78,7 +78,7 @@ def test_zero_base_rest_degrades_to_equal_split() -> None:
     assert result["w_safety"] == pytest.approx(0.2)
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=500, deadline=None)
 @given(
     raw=st.lists(st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
                  min_size=4, max_size=4),

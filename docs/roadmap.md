@@ -234,7 +234,7 @@ flowchart TB
 - [x] **Pre-M0**：v3.0 架构蓝图、ADR-0002/0003、DSL v3 Schema、PG 35 表 DDL、CambriX 5 组件本地容器栈就绪并 Healthy
 - [x] **Milestone 0** ✅ 2026-12-01：`uv` 工程脚手架、`config/*.yaml` 强类型加载器（含 `llm` 路由段）、DIP 静态检查、`services.core.health` 5/5 连通
 - [x] **Milestone 1-A** ✅ 2026-12-01：`contracts/` Pydantic v2 全量契约（security / DSL v3 / 本体与 DAG / 事件与 SSE / 插件 DTO）+ `core/spi/` 7 大 Protocol 与注册熔断器，L1 52 条全绿
-- [ ] **Milestone 1-B**：CambriX 混合种子工厂（3 域 ≤15 万行 + 10 陷阱 + `oracle_ground_truth.json` + Gravitino 同步）
+- [x] **Milestone 1-B** ✅ 2026-12-01：`databot_seed` 确定性工厂（8,010 行 + `TRAP-01`~`TRAP-10`）+ 独立 Oracle `tests/fixtures/oracle_ground_truth.json`；Doris 16 表 / MySQL 3 表 / PG 11 表种子 + Gravitino 双 catalog 校验；L1 71 条 + 实库对账 6 条全绿
 - [ ] **Milestone 2-A**：`C3` 单趟 SQLGlot IR 编译器 + `C4` Gate 1/2 静态栅栏（攻克 `RT-04~08, 10, 11②, 12~14`）
 - [ ] **Milestone 2-B**：`C2` 因果 2-Stage 五步意图引擎 + 本体/枚举索引（攻克 `RT-01, 03, 09, 11①`）
 - [ ] **Milestone 3**：`C5` QCRG 四级 CBO + 三键合一缓存 & SingleFlight + 1s 物理 `KILL QUERY` + Gate 4 & 三级凭证（攻克 `RT-02`）
