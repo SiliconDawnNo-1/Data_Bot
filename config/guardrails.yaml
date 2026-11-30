@@ -41,7 +41,7 @@ lanes:
     max_llm_calls: 0
 
   L1_FAST_OLAP:
-    description: "标准认证指标在线秒级查询 (主力引擎: Apache Doris; v1 本地默认 ClickHouse/Doris)"
+    description: "标准认证指标在线秒级查询 (主力引擎: Apache Doris; v1 本地 CambriX 为 Doris 3.0.8 单节点同构)"
     max_scan_rows: 50000000          # 5,000 万行
     max_scan_bytes_gb: 5.0           # 5 GB
     estimated_latency_max_sec: 3
@@ -169,7 +169,7 @@ engine_redlines:
     require_mv_preserve_rls_columns: true
     forbid_async_mv_on_mysql_jdbc: true
   clickhouse:
-    role: "V1_LOCAL_ARM64_DEFAULT_AND_PHASE_3_WIDE_TABLE"
+    role: "PHASE_3_WIDE_TABLE_ONLY"     # v1 本地不引入 ClickHouse，死守 Doris 单主力
     max_join_tables: 2
     forbid_join_use_nulls_global_override: true
   mysql:

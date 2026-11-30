@@ -40,3 +40,15 @@
 | **09** | [`schemas/ontology/enterprise_domain_ontology_example.yaml`](schemas/ontology/enterprise_domain_ontology_example.yaml)<br>[`schemas/metrics/multi_stage_weighted_metric_dag.yaml`](schemas/metrics/multi_stage_weighted_metric_dag.yaml) | **企业本体与跨层加权指标 DAG 黄金示范 YAML (v3.0)**：全部 `COALESCE` 防护、商业化共置 Doris、半开区间 SCD2、残差闭合权责对账桥、骨架左联防 99.9% NULL 湮灭、0 单高客诉判 0 分与纯函数权重归一化。 |
 | **10** | [`schemas/testing/redteam_and_boundary_acceptance_spec.yaml`](schemas/testing/redteam_and_boundary_acceptance_spec.yaml) | **CI 硬门禁对抗与验收规范**：统一 `RT-01`~`RT-18` 18 条 CI 必绿用例、10 类合成数据陷阱、4 类标准测试身份与 L1–L4 性能/Chaos 基线。 |
 | **11** | [`docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md`](docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md)<br>[`docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md`](docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md) | **已审批合入的架构决策记录（Accepted & Merged）**：完整保留 Multi-Agent 深度架构评审证据链、引导体验/治理/SPI 详细协议与 OrbStack 本地拓扑规范。 |
+| **12** | [`deploy/orbstack/`](deploy/orbstack/README.md) | **v1 本地端到端组件栈 CambriX（可运行真源）**：PG 16 + pgvector / Redis Stack / MySQL 8 / Doris 3.0.8 / Gravitino 1.0.0 的 Compose、初始化脚本、Gravitino bootstrap 与 16 项健康检查。 |
+
+---
+
+## 三、 本地启动（CambriX）
+
+```bash
+cd deploy/orbstack
+./scripts/setup.sh
+```
+
+组件范围、资源上限、OrbStack 适配细节（Doris `vm.max_map_count` / swap 检查 / 内存压缩，Gravitino PG 后端建表）见 [`deploy/orbstack/README.md`](deploy/orbstack/README.md)。

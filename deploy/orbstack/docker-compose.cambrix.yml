@@ -1,0 +1,213 @@
+# ============================================================================
+# CambriX — Data_Bot v1 本地端到端栈（OrbStack / Apple Silicon 优先）
+# 唯一启动真源: docker compose -f deploy/orbstack/docker-compose.cambrix.yml up -d
+# 组件范围与资源红线见仓库根 CLAUDE.md「v1 本地端到端交付约束」
+# ============================================================================
+name: cambrix
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-restart: &default-restart
+  restart: unless-stopped
+
+services:
+  postgres-control:
+    <<: *default-restart
+    image: pgvector/pgvector:pg16
+    container_name: cambrix-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-databot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-databot_local_pg}
+      POSTGRES_DB: ${POSTGRES_DB:-databot}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:15432:5432"   # 宿主 5432 常被本机原生 PostgreSQL 占用，改映射避让
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./init/postgres/00-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+      - ../../schemas/sql_ddl/01_data_agent_control_plane_ddl.sql:/docker-entrypoint-initdb.d/10-control-plane.sql:ro
+      - ../../schemas/sql_ddl/02_data_agent_enhancements_ddl.sql:/docker-entrypoint-initdb.d/20-enhancements.sql:ro
+      - ./init/postgres/30-gravitino-schema.sh:/docker-entrypoint-initdb.d/30-gravitino-schema.sh:ro
+      - ./init/gravitino/schema-1.0.0.sql:/docker-entrypoint-initdb.d/gravitino/schema-1.0.0.sql:ro
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=100
+      - -c
+      - wal_compression=on
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging: *default-logging
+
+  redis-cache:
+    <<: *default-restart
+    image: redis/redis-stack-server:7.2.0-v10
+    container_name: cambrix-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    command:
+      - redis-stack-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 192mb
+      - --maxmemory-policy
+      - allkeys-lru
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    logging: *default-logging
+
+  mysql-oltp:
+    <<: *default-restart
+    image: mysql:8.0
+    container_name: cambrix-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-databot_local_root}
+      MYSQL_USER: ${MYSQL_USER:-databot}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-databot_local_mysql}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-databot_oltp}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:13306:3306"   # 宿主 3306 常被本机原生 MySQL 占用，改映射避让
+    volumes:
+      - mysql-data:/var/lib/mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+      - --max-connections=100
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging: *default-logging
+
+  doris:
+    <<: *default-restart
+    image: apache/doris:3.0.8-all
+    container_name: cambrix-doris
+    entrypoint: ["/bin/bash", "/usr/local/bin/cambrix-doris-entrypoint.sh"]
+    networks:
+      default:
+        ipv4_address: 172.28.0.10
+    ports:
+      - "127.0.0.1:8030:8030"   # FE Web UI
+      - "127.0.0.1:9030:9030"   # FE MySQL 协议
+      - "127.0.0.1:8040:8040"   # BE Web / Stream Load
+    volumes:
+      - doris-fe-meta:/opt/apache-doris/fe/doris-meta
+      - doris-be-storage:/opt/apache-doris/be/storage
+      - ./doris/entrypoint.sh:/usr/local/bin/cambrix-doris-entrypoint.sh:ro
+    environment:
+      TZ: Asia/Shanghai
+      # OrbStack VM 默认启用 zram/vdc swap，Doris 启动脚本会因此直接退出；
+      # 本机小数据量开发跳过 ulimit/swap 检查（nofile 已在 ulimits 中保证）。
+      SKIP_CHECK_ULIMIT: "true"
+    # Doris BE 要求 vm.max_map_count >= 2000000；该内核参数非 namespace 隔离，
+    # OrbStack Docker VM 默认 262144，只能由特权容器在启动时写入（仅本地开发）。
+    privileged: true
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2560M
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h127.0.0.1 -P9030 -uroot -Nse 'SHOW BACKENDS' | grep -qE '[[:space:]]true[[:space:]]'"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    logging: *default-logging
+
+  gravitino-server:
+    <<: *default-restart
+    image: apache/gravitino:1.0.0
+    container_name: cambrix-gravitino
+    depends_on:
+      postgres-control:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8090:8090"   # REST API + Web UI
+    volumes:
+      - ./gravitino/libs/postgresql-42.7.0.jar:/root/gravitino/libs/postgresql-42.7.0.jar:ro
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx768m"
+      GRAVITINO_SERVER_WEBSERVER_HTTP_PORT: "8090"
+      GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_URL: jdbc:postgresql://postgres-control:5432/gravitino
+      GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_DRIVER: org.postgresql.Driver
+      GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_USER: ${POSTGRES_USER:-databot}
+      GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-databot_local_pg}
+      TZ: Asia/Shanghai
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 1024M
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8090'"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    logging: *default-logging
+
+volumes:
+  pg-data:
+  redis-data:
+  mysql-data:
+  doris-fe-meta:
+  doris-be-storage:
+
+networks:
+  default:
+    name: cambrix-net
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

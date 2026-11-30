@@ -35,3 +35,35 @@
    - 生产坚持 **Apache Doris 单主力在线引擎**，本地坚持 **OrbStack 同构单机**（前半年不做 9 引擎跨四源实时联邦）；
    - 严禁无人审批自动建 Doris Async MV / 改生产调度、严禁逆向蒸馏自动晋升 `TIER_A`、严禁实现单会话 Bitmap 差集反差分。
 5. **CI 必绿门禁**：合入代码前必须 100% 通过 `schemas/testing/redteam_and_boundary_acceptance_spec.yaml` 中定义的 `RT-01`~`RT-18` 全部 18 条对抗红队断言与 L1 契约/属性单测。
+
+## v1 本地端到端交付约束（CambriX / OrbStack）
+
+> 定位：架构设计保持宽泛可扩展，但 **v1 只交付一条在本机跑通的端到端链路**，不做生产集群、不做多引擎联邦、不提前建设 Non-Goals。扩展性通过 `services/core/spi/` 协议 + Feature Flags 预留，不通过本地堆组件实现。
+
+1. **v1 组件范围（只允许这 5 个，均以 `deploy/orbstack/docker-compose.cambrix.yml` 为唯一启动真源，Compose 项目名 `cambrix`）**：
+
+   | 服务 | 镜像 | 宿主端口 | 职责 |
+   | :--- | :--- | :--- | :--- |
+   | `postgres-control` | `pgvector/pgvector:pg16` | `15432` | 控制面 DDL（19+13 表）、pgvector、Gravitino 元数据后端 |
+   | `redis-cache` | `redis/redis-stack-server:7.2.0-v10` | `6379` | 语义缓存、SingleFlight 锁、低基数倒排、Streams 事件总线 |
+   | `doris` | `apache/doris:3.0.8-all`（原生 arm64） | `9030`(MySQL 协议) / `8030`(FE Web) / `8040`(BE Web) | 唯一在线 OLAP 引擎：`dim_* / dwd_* / dws_* / ads_*` |
+   | `mysql-oltp` | `mysql:8.0` | `13306` | 真实 OLTP 源库（合同/工单/预算/商户），供 Gravitino 纳管 |
+   | `gravitino-server` | `apache/gravitino:1.0.0` | `8090` | 统一元数据目录：metalake + catalog + Tag/Policy |
+
+   - **不启动**：`databot-harness`（deepseek-harness 是可选 IM/Web 接入壳，需先做 3 日 Spike，v1 不做；LLM 调用由 Python 内核直连 API）。ClickHouse/Trino/DuckDB 服务、Milvus/Qdrant/ES、Hive Metastore 等一律不引入。
+   - 应用本体 `databot-engine`（Python 3.11 + FastAPI + 交互界面）在开发阶段作为第 6 个服务加入，端口 `8000`。
+
+2. **资源纪律（宿主 16 GB，OrbStack VM 8 GB，必须可被普通笔记本同时办公）**：
+   - 每个容器设置 `deploy.resources.limits`；全栈常驻内存目标 **≤ 4.5 GB**（PG 512 MB / Redis 256 MB / MySQL 512 MB / Doris 2.5 GB / Gravitino 1 GB）。
+   - **测试数据一律小批量**：合成明细总量控制在 **≤ 5 万行/域、全库 ≤ 30 万行**；Doris 单副本、单 BE、关闭多余 compaction 并发；禁止灌入百万级以上数据。
+   - Doris FE JVM 堆 ≤ 1 GB、BE `mem_limit` ≤ 1.5 GB；MySQL `innodb_buffer_pool_size=128M`；PG `shared_buffers=128MB`；Redis `maxmemory=192mb`。
+   - 数据卷使用命名卷，日志 `max-size=10m`，避免磁盘无限增长。
+
+3. **开发顺序**：先 `docker compose up -d` 全绿 + `scripts/verify-stack.sh` 通过，再进入 `services/` 编码；任何组件不可用时不降级换引擎，先修本地栈（保持与生产 Doris-first 同构）。
+
+4. **OrbStack 实机注意（已内置于 `deploy/orbstack`，改动前先读）**：
+   - Doris BE 需要 `vm.max_map_count>=2000000`，该内核参数非 namespace 隔离，只能由 `privileged: true` 容器在启动时写入；OrbStack VM 默认 swap 开启，需 `SKIP_CHECK_ULIMIT=true` 跳过 Doris 启动检查。
+   - Doris 镜像默认 FE `-Xmx8192m`，必须由 `doris/entrypoint.sh` 压到 768m；BE `mem_limit=1300M`。
+   - Doris Compose 网络固定 `172.28.0.0/16`、Doris 固定 `172.28.0.10`、FE `priority_networks` 同步；否则容器重建 IP 漂移会导致 FE 卡 `UNKNOWN`。改子网必须同时重建 Doris 两个数据卷。
+   - Gravitino 启动脚本会重写 `gravitino.conf`，实体库只能通过 `GRAVITINO_ENTITY_STORE_RELATIONAL_*` 环境变量配置；PG schema 必须由 `init/gravitino/schema-1.0.0.sql` 预建。
+   - 以上均为本地开发适配，生产部署不得沿用 `privileged` / 跳过检查。
