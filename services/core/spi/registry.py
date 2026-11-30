@@ -14,11 +14,9 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, Literal
 
 from services.core.config import ExtensionConfig, FeatureFlags, feature_flags
-
-T = TypeVar("T")
 
 PolicyName = Literal["default", "read", "write"]
 
@@ -34,7 +32,7 @@ class ExtensionFailure(RuntimeError):
 
 
 @dataclass(frozen=True)
-class ExtensionCallResult(Generic[T]):
+class ExtensionCallResult[T]:
     value: T | None
     called: bool
     degraded: bool

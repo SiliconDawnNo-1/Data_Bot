@@ -49,7 +49,7 @@ lanes:
     singleflight_refcount_ttl_seconds: 300  # Redis 引用计数键的兜底过期，防进程崩溃悬挂
 
   L1_FAST_OLAP:
-    description: "标准认证指标在线秒级查询 (主力引擎: Apache Doris; v1 本地 CambriX 为 Doris 3.0.8 单节点同构)"
+    description: "标准认证指标在线秒级查询 (主力引擎: Apache Doris; v1 本地 CambriX 为 Doris 4.1.5 单节点同构)"
     max_scan_rows: 50000000          # 5,000 万行
     max_scan_bytes_gb: 5.0           # 5 GB
     estimated_latency_max_sec: 3

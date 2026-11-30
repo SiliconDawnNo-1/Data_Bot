@@ -1,9 +1,9 @@
 # Data_Bot v1 Local-First (CambriX) 从 0 到 1 战略开发路线图 (SDD × DDD × TDD × Multi-Agent)
 
-> **基线版本**：v3.0（对齐 `CLAUDE.md`、`ADR-0002`、`ADR-0003` 与 `deploy/orbstack/docker-compose.cambrix.yml`）  
-> **物理底座（已就绪 5/5 Healthy）**：`cambrix-postgres` (PG16+pgvector, 35 表) · `cambrix-redis` (Redis Stack 7.2) · `cambrix-mysql` (MySQL 8.0) · `cambrix-doris` (Apache Doris 3.0.8 arm64, FE 9030/8030 + BE 8040) · `cambrix-gravitino` (Gravitino 1.0.0, 8090)  
-> **本地端口避让（2026-12-01）**：宿主 `5432/3306` 被本机原生 PostgreSQL 16 / MySQL 占用，CambriX 改映射为 **`15432`（PG）/ `13306`（MySQL）**，容器内部端口不变。  
-> **终局交付目标**：在不突破本机 4.5 GB 内存预算的前提下，以 **单一 Python 3.11+ 模块化单体 (`databot-engine`)** 跑通端到端智能问数闭环，100% 通过 **L1 契约/属性测试 + L2 独立非循环 Oracle ($\ge 95.0\%$ Wilson 下界) + L3 18 条红队硬门禁 (`RT-01`~`RT-18`) + L4 性能与 Chaos 基线**。
+> **基线版本**：v3.0（对齐 `CLAUDE.md`、`ADR-0002`、`ADR-0003` 与 `deploy/orbstack/docker-compose.cambrix.yml`）+ `ADR-0004` 组件基线升级  
+> **物理底座（已就绪 5/5 Healthy）**：`cambrix-postgres` (PG 18.7 + pgvector 0.8.7, 35 表) · `cambrix-redis` (Redis 8.12) · `cambrix-mysql` (MySQL 8.4.13 LTS) · `cambrix-doris` (Apache Doris 4.1.5 arm64, FE 9030/8030 + BE 8040) · `cambrix-gravitino` (Gravitino 1.3.1, 8090)  
+> **本地端口避让（2026-12-01）**：宿主 `5432/3306` 被本机原生 PostgreSQL 16.1 / MySQL 8.4 占用（本仓库之外的历史安装）；CambriX 自带 PG/MySQL 实例，改映射为 **`15432`（PG）/ `13306`（MySQL）**，容器内部端口不变。  
+> **终局交付目标**：在不突破本机 4.5 GB 内存预算的前提下，以 **单一 Python 3.13+ 模块化单体 (`databot-engine`)** 跑通端到端智能问数闭环，100% 通过 **L1 契约/属性测试 + L2 独立非循环 Oracle ($\ge 95.0\%$ Wilson 下界) + L3 18 条红队硬门禁 (`RT-01`~`RT-18`) + L4 性能与 Chaos 基线**。
 
 ---
 
@@ -77,10 +77,10 @@ flowchart TB
 
 ---
 
-### Milestone 0：Python 3.11 模块化单体脚手架与 CambriX 连通性基线
+### Milestone 0：Python 3.13 模块化单体脚手架与 CambriX 连通性基线
 - **开发模式**：主会话串行（低风险直接做）
 - **核心任务**：
-  1. 初始化 `pyproject.toml`（`uv` 管理：Python 3.11+、`fastapi`、`pydantic>=2.7`、`sqlglot>=25.0`、`pyarrow`、`sqlalchemy[asyncio]`/`asyncpg`、`aiomysql`、`redis>=5.0`、`pyyaml`、`httpx`、`pytest`、`pytest-asyncio`、`hypothesis`）。
+  1. 初始化 `pyproject.toml`（`uv` 管理：Python 3.13+、`fastapi`、`pydantic>=2.7`、`sqlglot>=25.0`、`pyarrow`、`sqlalchemy[asyncio]`/`asyncpg`、`aiomysql`、`redis>=5.0`、`pyyaml`、`httpx`、`pytest`、`pytest-asyncio`、`hypothesis`）。
   2. 建立 `contracts/`、`services/core/{api,spi,host_fsm,intent_engine,semantic_compiler,verification_harness,execution_gateway,sandbox,governance}`、`services/extensions/{ext_user_memory,ext_guided_skills,ext_viz_trace,ext_kpi_launchpad,ext_proactive_insights,ext_kpi_scheduler,ext_correction_gov}`、`tests/{l1_unit,l2_oracle,l3_redteam,l4_chaos,fixtures}` 标准包骨架。
   3. 实现 `services/core/config.py`：强类型只读加载 `config/guardrails.yaml` 与 `config/feature_flags.yaml`（**修正项**：在 `feature_flags.yaml` 中将 `local_cambrix` 设为 v1 默认 Profile，直连本地 CambriX 的 `doris:9030`、`postgres:5432`、`redis:6379`、`mysql:3306`、`gravitino:8090`）。
   4. 编写 AST 架构守护单测 `tests/l1_unit/test_architecture_dip.py`：扫描 `services/core/**.py`，一旦发现 `import services.extensions` 立即报错。
@@ -99,7 +99,7 @@ flowchart TB
   4. `contracts/events_and_sse.py`：6 大领域事件信封与 9 类封闭 SSE 事件帧模型。
   5. `services/core/spi/protocols.py` + `registry.py`：7 大插件 `Protocol`（`MemoryProvider` ~ `SnapshotScheduler`）+ 带 `asyncio.wait_for(timeout)` 与 `failure_policy`（`FAIL_OPEN` / `FAIL_CLOSED` / `ISOLATED`）的统一调用装饰器。
 - **M1-B（CambriX 混合初始化与独立非循环 Oracle）**：
-  1. 编写 `deploy/orbstack/scripts/seed_cambrix_v1.py`（固定 `RNG_SEED = 20261130`，总行数严格 $\le 15$ 万行，单域 $\le 5$ 万行，保护 3.0 GB Doris 容器）：
+  1. 编写 `deploy/orbstack/scripts/seed_cambrix_v1.py`（固定 `RNG_SEED = 20261130`，总行数严格 $\le 15$ 万行，单域 $\le 5$ 万行，保护 3.5 GB Doris 容器）：
      - 在 **Doris (`127.0.0.1:9030`)** 创建 `dim` / `dwd` / `dws` / `ads` 四个 Database（全部 `replication_num=1`），建表并灌入 `TRAP-01`~`TRAP-10` 全部数据（三部门净收入 Gap、1:N×1:M 扇出合同与回款、30 天半可加库存、SCD2 月中调动 `CUST_108`、11 月财务 `audit_status='OPEN'` 未锁账、`IND_BEAUTY_04`/`Apple Inc.` 枚举、毛利异动 `-2.40pp`、99% `refund IS NULL` + 0 单 500 客诉骗子商户 + 99.9% 无黑产商户、`T_SMALL_L2`/`T_SAL_8`/`T_DOM` 隐私测试集，以及 `ads.ads_user_kpi_snapshot_d`）。
      - 在 **MySQL (`127.0.0.1:13306/databot_oltp`)** 建表并灌入 OLTP 合同/工单/商户点查表。
      - 在 **PostgreSQL (`127.0.0.1:15432/databot`, schema `data_agent_meta`)** 灌入 4 类标准测试身份（`u_sales_east`、`u_sales_south`、`u_exec_ceo`、`u_fin_analyst`）、组织闭包树、RLS/CLS 策略、分区水位（含 11 月财务未锁账状态）、Git YAML 本体与 DAG 编译索引。

@@ -1,4 +1,4 @@
-"""CambriX 种子数据物理 DDL（Doris 3.0 单副本 + MySQL OLTP）。
+"""CambriX 种子数据物理 DDL（Doris 4.1 单副本 + MySQL 8.4 OLTP）。
 
 列顺序与 ``databot_seed.generator`` 的行键严格一致；Doris 全部单副本（replication_num=1）。
 """

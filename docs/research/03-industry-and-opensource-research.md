@@ -60,7 +60,7 @@
   1. **三语言运行态税与契约漂移**：若将 Host FSM 放 Node 22 TS、5 大引擎放 Python、元数据服务放 Java，单次问数须跨进程 4~5 次 RPC 与 Arrow 序列化，且同时维护 JSON Schema / Pydantic / TS / Protobuf / PG DDL / YAML 六套契约，严重违背 [`CLAUDE.md`](../../CLAUDE.md) KISS/DRY 原则。
   2. **入口安全与验证旁路隐患**：文档二手描述的 `Trigger Batching` 跨用户合流 Prefill、群聊 `Thread` 盲直投、`spillStore` 明文本地盘及 `ptcRuntime` 自由脚本算指标，均直接击穿多租户隔离与验证栅栏（P0-4）；且仓库尚无针对 `dsh` 真实 API 的 Spike 验证。
 * **收敛落地方案**：
-  * **核心 Host FSM、Typed Blackboard、意图/编译/校验/QCRG 全部收归单一 Python 3.11+ 模块化单体**（进程内零拷贝共享 PyArrow、原生 `asyncio` 取消联动物理 `KILL QUERY`）。
+  * **核心 Host FSM、Typed Blackboard、意图/编译/校验/QCRG 全部收归单一 Python 3.13+ 模块化单体**（进程内零拷贝共享 PyArrow、原生 `asyncio` 取消联动物理 `KILL QUERY`）。
   * 若后续多端 IM（飞书/企微）需要接入 `dsh` Cordis 生态，须先执行 **3 日 API Spike**，且严格限制为**无状态极薄接入壳**：仅负责消息接入、卡片渲染与单安全域内会话透传，**禁止做语义路由决策、禁止跨密级合批 Prefill、禁止使用未审计 `ptcRuntime` 计算业务指标**。
 
 ### 2.2 `dbt-labs/metricflow`（语义图谱与指标 SQL 编译参考）
@@ -74,7 +74,7 @@
 ### 2.3 `apache/gravitino`（统一物理元数据湖与标签治理）
 * **v3.0 接入裁决**：**【保留并收敛定位：作为 Lakehouse + RDBMS/OLAP 的单向物理元数据、分区水位与 Tag 真源；剔除超现实的跨 7 引擎 Ranger 统一下推与实时列直方图幻想】**
 * **现实边界与隐患核验**：
-  1. **原生目录覆盖边界**：Gravitino 1.0 原生稳定支持 `jdbc-mysql`、`jdbc-doris`、`jdbc-clickhouse`、`hive`、`lakehouse-iceberg`、`lakehouse-paimon` 与 `Fileset`；**无原生 HBase 与 NebulaGraph Catalog**（且在本地 Docker Compose 部署 JDBC Catalog 时需显式挂载 `mysql-connector-j` / `clickhouse-jdbc` 驱动 jar）。
+  1. **原生目录覆盖边界**：Gravitino 1.3.1 原生稳定支持 `jdbc-mysql`、`jdbc-doris`、`jdbc-clickhouse`、`hive`、`lakehouse-iceberg`、`lakehouse-paimon` 与 `Fileset`；**无原生 HBase 与 NebulaGraph Catalog**（且在本地 Docker Compose 部署 JDBC Catalog 时需显式挂载 `mysql-connector-j` / `clickhouse-jdbc` 驱动 jar）。
   2. **Ranger 下推覆盖边界**：Gravitino 的 Apache Ranger Authorization Pushdown 仅成熟覆盖 **Hive / Iceberg / Paimon / HDFS Fileset**，**不覆盖在线 Apache Doris、ClickHouse、MySQL、HBase 与 NebulaGraph**；且在线交互连接池为受控 Service Account，不能把在线 RLS 安全寄托于 Ranger 下推。
   3. **单向同步防脑裂**：PG 控制面与 Gravitino 双向同步必然产生冲突；Gravitino 也不提供全引擎 5ms 级实时列直方图采集。
 * **收敛落地方案**：

@@ -3,7 +3,7 @@ name = "databot-engine"
 version = "0.1.0"
 description = "Data_Bot v1 — 企业级智能问数 Data Agent 单内核 (Core Kernel + Pluggable Extensions)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     # Web / 接入层
     "fastapi>=0.115",
@@ -58,7 +58,7 @@ markers = [
 
 [tool.ruff]
 line-length = 110
-target-version = "py311"
+target-version = "py313"
 src = ["services", "contracts", "tests"]
 
 [tool.ruff.lint]
@@ -66,7 +66,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
 ignore = ["E501"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.13"
 strict = true
 ignore_missing_imports = true
 packages = ["services", "contracts"]

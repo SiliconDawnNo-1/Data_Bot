@@ -22,7 +22,7 @@
 1. **单一真源（SSOT）零复制**：
    - 所有车道阈值、SLA、预算、隐私与降级策略只读 `config/guardrails.yaml`；
    - 所有插件开关与意图面门控只读 `config/feature_flags.yaml`；
-   - 语义本体、指标 DAG、技能与对账桥以 Git YAML 为唯一配置真源，PostgreSQL 16 仅作编译后只读索引与运行状态账本；
+   - 语义本体、指标 DAG、技能与对账桥以 Git YAML 为唯一配置真源，PostgreSQL 18 仅作编译后只读索引与运行状态账本；
    - 意图契约以 `contracts/`（Pydantic v2）导出并严格对齐 `schemas/intent/canonical_metric_query_dsl_v3.schema.json`。
 2. **核心与扩展单向依赖反转（DIP）**：`services/core/` 仅依赖 `services/core/spi/` 中的精简 `Protocol`，**严禁反向 `import services.extensions.*`**；关闭全部 7 个增强开关时核心主干必须 100% 独立稳定运行。
 3. **数据正确性与安全零妥协**：
@@ -31,7 +31,7 @@
    - 四重物化剪枝必检 `spec_hash + additivity + watermark + dqc_status='PASSED'`，严禁对 `COUNT DISTINCT / AVG / RATIO` 跨粒度上卷；
    - 数值加减必须包裹 `COALESCE(col, 0)`，SCD2 必须半开区间 `[eff_start, eff_end)` 兼容 `NULL`，未就绪分区/未锁账期必须返回 `DATA_NOT_READY / NULL`（严禁填 0），超时/取消 1s 内物理 `KILL QUERY`。
 4. **前 6 个月 Explicit Non-Goals（严禁越界提前建设）**：
-   - 坚持 **单一 Python 3.11+ 模块化单体 + 单趟 `SQLGlot` IR 编译器**（不引入三语言分布式运行态与魔改 `MetricFlow`）；
+   - 坚持 **单一 Python 3.13+ 模块化单体 + 单趟 `SQLGlot` IR 编译器**（不引入三语言分布式运行态与魔改 `MetricFlow`）；
    - 生产坚持 **Apache Doris 单主力在线引擎**，本地坚持 **OrbStack 同构单机**（前半年不做 9 引擎跨四源实时联邦）；
    - 严禁无人审批自动建 Doris Async MV / 改生产调度、严禁逆向蒸馏自动晋升 `TIER_A`、严禁实现单会话 Bitmap 差集反差分。
 5. **CI 必绿门禁**：合入代码前必须 100% 通过 `schemas/testing/redteam_and_boundary_acceptance_spec.yaml` 中定义的 `RT-01`~`RT-18` 全部 18 条对抗红队断言与 L1 契约/属性单测。
@@ -44,26 +44,27 @@
 
    | 服务 | 镜像 | 宿主端口 | 职责 |
    | :--- | :--- | :--- | :--- |
-   | `postgres-control` | `pgvector/pgvector:pg16` | `15432` | 控制面 DDL（19+13 表）、pgvector、Gravitino 元数据后端 |
-   | `redis-cache` | `redis/redis-stack-server:7.2.0-v10` | `6379` | 语义缓存、SingleFlight 锁、低基数倒排、Streams 事件总线 |
-   | `doris` | `apache/doris:3.0.8-all`（原生 arm64） | `9030`(MySQL 协议) / `8030`(FE Web) / `8040`(BE Web) | 唯一在线 OLAP 引擎：`dim_* / dwd_* / dws_* / ads_*` |
-   | `mysql-oltp` | `mysql:8.0` | `13306` | 真实 OLTP 源库（合同/工单/预算/商户），供 Gravitino 纳管 |
-   | `gravitino-server` | `apache/gravitino:1.0.0` | `8090` | 统一元数据目录：metalake + catalog + Tag/Policy |
+   | `postgres-control` | `pgvector/pgvector:0.8.7-pg18`（PG 18.7 + pgvector 0.8.7） | `15432` | 控制面 DDL（19+13 表）、pgvector、Gravitino 元数据后端 |
+   | `redis-cache` | `redis:8.12.0`（官方 Redis Open Source，内置 RediSearch/JSON/TimeSeries/Bloom） | `6379` | 语义缓存、SingleFlight 锁、低基数倒排、Streams 事件总线 |
+   | `doris` | `apache/doris:all-in-one-4.1.5`（原生 arm64） | `9030`(MySQL 协议) / `8030`(FE Web) / `8040`(BE Web) | 唯一在线 OLAP 引擎：`dim_* / dwd_* / dws_* / ads_*` |
+   | `mysql-oltp` | `mysql:8.4.13`（LTS） | `13306` | 真实 OLTP 源库（合同/工单/预算/商户），供 Gravitino 纳管 |
+   | `gravitino-server` | `apache/gravitino:1.3.1` | `8090` | 统一元数据目录：metalake + catalog + Tag/Policy |
 
+   - 所有镜像使用**精确补丁版本**（禁止 `latest` / 浮动主版本）；版本矩阵、升级影响与回滚步骤见 `deploy/orbstack/COMPATIBILITY.md`。
    - **不启动**：`databot-harness`（deepseek-harness 是可选 IM/Web 接入壳，需先做 3 日 Spike，v1 不做；LLM 调用由 Python 内核直连 API）。ClickHouse/Trino/DuckDB 服务、Milvus/Qdrant/ES、Hive Metastore 等一律不引入。
-   - 应用本体 `databot-engine`（Python 3.11 + FastAPI + 交互界面）在开发阶段作为第 6 个服务加入，端口 `8000`。
+   - 应用本体 `databot-engine`（Python 3.13 + FastAPI + 交互界面）在开发阶段作为第 6 个服务加入，端口 `8000`。
 
 2. **资源纪律（宿主 16 GB，OrbStack VM 8 GB，必须可被普通笔记本同时办公）**：
-   - 每个容器设置 `deploy.resources.limits`；全栈常驻内存目标 **≤ 4.5 GB**（PG 512 MB / Redis 256 MB / MySQL 512 MB / Doris 3.0 GB / Gravitino 1 GB）。
+   - 每个容器设置 `deploy.resources.limits`；全栈常驻内存目标 **≤ 4.5 GB**（PG 512 MB / Redis 256 MB / MySQL 512 MB / Doris 3.5 GB / Gravitino 1 GB）。
    - **测试数据一律小批量**：合成明细总量控制在 **≤ 5 万行/域、全库 ≤ 30 万行**；Doris 单副本、单 BE、关闭多余 compaction 并发；禁止灌入百万级以上数据。
-   - Doris FE JVM 堆 ≤ 1 GB、BE `mem_limit` ≤ 1.5 GB；MySQL `innodb_buffer_pool_size=128M`；PG `shared_buffers=128MB`；Redis `maxmemory=192mb`。
-   - 数据卷使用命名卷，日志 `max-size=10m`，避免磁盘无限增长。
+   - Doris FE JVM 堆 512m（≤1 GB）、BE `mem_limit` ≤ 2.6 GB（`soft_mem_limit` 2.2 GB）；MySQL `innodb_buffer_pool_size=128M`；PG `shared_buffers=128MB`；Redis `maxmemory=192mb`。
+   - 数据卷使用命名卷并按主版本加后缀（`pg-data-v18` / `mysql-data-84` / `doris-fe-meta-v41` 等），升级使用新卷、旧卷保留，回滚只切回旧 Compose；日志 `max-size=10m`，避免磁盘无限增长。
 
 3. **开发顺序**：先 `docker compose up -d` 全绿 + `scripts/verify-stack.sh` 通过，再进入 `services/` 编码；任何组件不可用时不降级换引擎，先修本地栈（保持与生产 Doris-first 同构）。
 
 4. **OrbStack 实机注意（已内置于 `deploy/orbstack`，改动前先读）**：
    - Doris BE 需要 `vm.max_map_count>=2000000`，该内核参数非 namespace 隔离，只能由 `privileged: true` 容器在启动时写入；OrbStack VM 默认 swap 开启，需 `SKIP_CHECK_ULIMIT=true` 跳过 Doris 启动检查。
-   - Doris 镜像默认 FE `-Xmx8192m`，必须由 `doris/entrypoint.sh` 压到 768m；BE `mem_limit=1300M`。
-   - Doris Compose 网络固定 `172.28.0.0/16`、Doris 固定 `172.28.0.10`、FE `priority_networks` 同步；否则容器重建 IP 漂移会导致 FE 卡 `UNKNOWN`。改子网必须同时重建 Doris 两个数据卷。
-   - Gravitino 启动脚本会重写 `gravitino.conf`，实体库只能通过 `GRAVITINO_ENTITY_STORE_RELATIONAL_*` 环境变量配置；PG schema 必须由 `init/gravitino/schema-1.0.0.sql` 预建。
+   - Doris 镜像默认 FE `-Xmx8192m`，必须由 `doris/entrypoint.sh` 压到 512m；BE `mem_limit=1300M`。
+   - Doris 4.x all-in-one 官方入口自行写入 `priority_networks=127.0.0.1/32`（单容器模式），项目脚本不得重复注入；Compose 仍固定 `172.28.0.0/16` 与 Doris `172.28.0.10` 以保持容器身份稳定。
+   - Gravitino 启动脚本会重写 `gravitino.conf`，实体库只能通过 `GRAVITINO_ENTITY_STORE_RELATIONAL_*` 环境变量配置；Gravitino 1.3.x 的 `GRAVITINO_HOME=/opt/gravitino`，PG schema 必须由 `init/gravitino/schema-1.3.0.sql` 预建。
    - 以上均为本地开发适配，生产部署不得沿用 `privileged` / 跳过检查。

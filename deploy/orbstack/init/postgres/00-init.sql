@@ -5,6 +5,6 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
--- Apache Gravitino 1.0 entity store 后端库（Gravitino 启动时自动建表）
+-- Apache Gravitino 1.3 entity store 后端库（schema 由 30-gravitino-schema.sh 预建）
 CREATE DATABASE gravitino;
 COMMENT ON DATABASE gravitino IS 'Apache Gravitino entity store backend';

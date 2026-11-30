@@ -1,8 +1,8 @@
 -- ============================================================================
 -- Data_Bot v3.0 可插拔增强环增量控制面 DDL + 分析库每日同步结果表 DDL
--- 目标引擎: Part 1 PostgreSQL 16 (data_agent_meta, 13 张增量表); Part 2 Apache Doris / ClickHouse
+-- 目标引擎: Part 1 PostgreSQL 18 (data_agent_meta, 13 张增量表); Part 2 Apache Doris 4.1.5 / ClickHouse（Phase 3+ 参考）
 -- 依据: ADR-0003 (Sec 1~6 & 10.5) + ADR-0002 (P0-3/5/12/13, P1-5/10)
--- PG 16 分区一致性设计:
+-- PG 18 分区一致性设计:
 --   1. mem_prewarm_task_log (按确定性 task_date 分区) 与 sched_kpi_snapshot_d (按 biz_date 分区) 均将分区键纳入 PK/UNIQUE
 --   2. 引用按天分区表 harness_query_execution 的 trace_id 字段采用带索引逻辑引用 (trace_id, trace_created_at)，
 --      确保历史审计分区 ROLLING DETACH 归档永不被长生命周期纠偏/反馈记录阻塞
@@ -351,10 +351,10 @@ CREATE INDEX idx_gov_approval_queue
     ON gov_correction_approval_flow(tenant_id, target_domain_id, approval_state, created_at DESC);
 
 -- ============================================================================
--- Part 2: 分析库每日定时同步专用结果表 DDL (Apache Doris 生产 & ClickHouse v1 本地同构)
+-- Part 2: 分析库每日定时同步专用结果表 DDL (Apache Doris 4.1.5 生产 & ClickHouse Phase 3+ 参考；v1 不执行 ClickHouse 分支)
 -- ============================================================================
 /*
--- [生产环境: Apache Doris 2.1/3.0 Unique Key Merge-on-Write]
+-- [生产环境: Apache Doris 4.1.5 Unique Key Merge-on-Write]
 CREATE TABLE IF NOT EXISTS ads.ads_user_kpi_snapshot_d (
     biz_date               DATE          NOT NULL COMMENT '统计业务日期',
     tenant_id              VARCHAR(64)   NOT NULL COMMENT '租户 ID',
@@ -390,7 +390,7 @@ PROPERTIES (
     "dynamic_partition.prefix" = "p"
 );
 
--- [v1 本地 OrbStack ARM64 Profile: ClickHouse 24.8 ReplacingMergeTree(computed_at)]
+-- [Phase 3+ 参考: ClickHouse ReplacingMergeTree(computed_at)；v1 本地不引入 ClickHouse]
 -- 读取提示: 查询 ReplacingMergeTree 必须使用 SELECT ... FINAL 或按 computed_at 取 argMax，避免后台合并前读到重复版本行
 CREATE TABLE IF NOT EXISTS ads.ads_user_kpi_snapshot_d (
     biz_date               Date,

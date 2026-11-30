@@ -7,7 +7,7 @@
 
 ## 一、 模块架构边界：6 大核心主干模块 + 7 大可插拔增强插件（DIP 零反向依赖）
 
-遵循 [`CLAUDE.md`](../../CLAUDE.md) 的 **SOLID（DIP/OCP/ISP）/ KISS / Modularity** 原则，v1–v2 全部收归 **单一 Python 3.11+ 模块化单体**，CI 静态规则**严禁 `services/core/` 反向导入任何 `services/extensions/` 代码**；关闭全部 7 个增强插件开关后，核心主干仍 100% 稳定运行。
+遵循 [`CLAUDE.md`](../../CLAUDE.md) 的 **SOLID（DIP/OCP/ISP）/ KISS / Modularity** 原则，v1–v2 全部收归 **单一 Python 3.13+ 模块化单体**，CI 静态规则**严禁 `services/core/` 反向导入任何 `services/extensions/` 代码**；关闭全部 7 个增强插件开关后，核心主干仍 100% 稳定运行。
 
 ### 1.1 稳定核心主干模块（`services/core/`）
 
@@ -137,14 +137,14 @@ flowchart LR
 
 | 阶段 | 周期与前置波次 | 核心交付内容 | 硬性过关门禁（不绿不进下一阶段） |
 | :--- | :---: | :--- | :--- |
-| **Week 1**<br>**全局契约与真源锁定** | 第 1 周<br>*(已完成基线)* | 锁定 DSL v3 封闭 Schema、无代数 Bug 的本体/DAG YAML、PG 16 核心 19 表 + 增强 13 表 DDL、`config/guardrails.yaml`、`config/feature_flags.yaml` 与 18 条红队规格。 | 全仓库 Schema/YAML/DDL 自动化校验与 SSOT 一致性审计 100% 通过。 |
-| **Stage A**<br>**Local-First OrbStack 竖切原型** | 第 2 ~ 4 周<br>*(Wave 1)* | 搭起 OrbStack 本地闭环（PG 16 + Redis 7 + MySQL 8 + Gravitino 1.0 + ClickHouse 24.8 `4.3 GB` / `--profile doris` `7.3 GB`）；运行混合种子工厂（3 域 30 万行 + 10 陷阱 + 独立 Oracle + Gravitino 纳管）；交付单一 Python 核心（4 类意图 + 单趟 SQLGlot 编译器 + Gate 1/2 + `KILL QUERY` + `[P3]` 白盒推导链/图表 SSE + 7 插件 SPI 骨架）。 | ① L1 1,000 条 DSL & 权重测试 100% 绿；<br>② **L3 18 条红队用例 18/18 全绿**；<br>③ 本地 L1 冷查 P95 `<3.5s`，L0 `<200ms`，5 项 Chaos 全绿。 |
+| **Week 1**<br>**全局契约与真源锁定** | 第 1 周<br>*(已完成基线)* | 锁定 DSL v3 封闭 Schema、无代数 Bug 的本体/DAG YAML、PG 18 核心 19 表 + 增强 13 表 DDL、`config/guardrails.yaml`、`config/feature_flags.yaml` 与 18 条红队规格。 | 全仓库 Schema/YAML/DDL 自动化校验与 SSOT 一致性审计 100% 通过。 |
+| **Stage A**<br>**Local-First OrbStack 竖切原型** | 第 2 ~ 4 周<br>*(Wave 1)* | 搭起 OrbStack 本地闭环（PG 18 + Redis 8.12 + MySQL 8.4 LTS + Gravitino 1.3.1 + Doris 4.1.5 all-in-one，常驻约 2.8~3.4 GB）；运行混合种子工厂（3 域 30 万行 + 10 陷阱 + 独立 Oracle + Gravitino 纳管）；交付单一 Python 核心（4 类意图 + 单趟 SQLGlot 编译器 + Gate 1/2 + `KILL QUERY` + `[P3]` 白盒推导链/图表 SSE + 7 插件 SPI 骨架）。 | ① L1 1,000 条 DSL & 权重测试 100% 绿；<br>② **L3 18 条红队用例 18/18 全绿**；<br>③ 本地 L1 冷查 P95 `<3.5s`，L0 `<200ms`，5 项 Chaos 全绿。 |
 | **Stage B**<br>**单先锋域生产 Doris 灰度 + Wave 2 提效闭环** | 第 5 ~ 7 周<br>*(Wave 2)* | 切换 `DorisExecutor`（WG + Session 限额 + Spill + Resource Tag + `KILL QUERY`）；手工 Git YAML 精建 **销售域 Top 10 `TIER_A` 指标**（Owner 签字）；上线 300 条独立分层 Golden + 夜间 `information_schema` Schema Drift 哨兵；启用 `[P1]` 个人记忆、`[P4]` 一键 KPI 卡片、`[P6]` 每日同步表+对齐归因、`[P7]` 步级纠偏+四眼审批。 | ① 销售域 10 指标独立 Oracle 准确率 **Wilson 95% 下界 $\ge 95.0\%$**；<br>② 跨区并发 0 串权；<br>③ 20~50 名真实业务灰度 2 周：点踩率 `<5%`，澄清放弃率 `<15%`，7 日核心留存 $\ge 40\%$。 |
 | **Stage C**<br>**跨三域扩展、认证技能与受控资产化** | 第 8 ~ 10 周<br>*(Wave 3)* | 复制至商业化、财务域（合计 30 指标，全共置 Doris）；上线高管默认偏好 + 修正版会计对账桥；上线 `[P2]` 3 大认证引导式 Skill（营收异动诊断 / 同期群留存 / 毛利桥接复盘）与 `[P5]` 反疲劳低频主动洞察；上线 Gate 4 分层基线与周级人工审批 MV 提案 + 30 天 GC。 | ① 3 域 30 指标 `metric × intent` 报表全线达标；<br>② 对账桥残差 `<0.1%`；<br>③ Skill Top-3 根因命中 `100%`，高频固定看数 70% 由卡片/快照 `<120ms` 承接。 |
 
 ### 明确不要做清单（Explicit Non-Goals — 前 6 个月严禁投入）
 1. **严禁在 v1–v2 接入 9 大异构引擎与跨四源（NebulaGraph + HBase + MySQL + Doris）实时联邦**：前半年死守 **Apache Doris 单主力在线引擎**（本地 OrbStack 同构适配），待单引擎契约与 `as-of` 稳固后再按 ROI 进 Phase 3。
-2. **严禁在 v1 投入三语言分布式架构（TS Cordis 7 插件 + Python 5 微服务 + gRPC）与魔改 `dbt-labs/metricflow` Doris Renderer**：坚持单一 Python 3.11 模块化单体 + 单趟 SQLGlot IR 编译器。
+2. **严禁在 v1 投入三语言分布式架构（TS Cordis 7 插件 + Python 5 微服务 + gRPC）与魔改 `dbt-labs/metricflow` Doris Renderer**：坚持单一 Python 3.13 模块化单体 + 单趟 SQLGlot IR 编译器。
 3. **严禁在指标数 `< 100` 前开发“存量代码逆向蒸馏自动认证管线”与“全自动改生产 DolphinScheduler / 无人审建 Doris Async MV”**：手工 Git YAML 精建前 30–50 个指标更准更快；资产推荐一律走周级 PR 人工审批 + 30 天 GC。
 4. **严禁在 v1 承诺“11 类意图全覆盖 + 2,000 条 Golden + 15 分钟全天候人工完结 SLA + 全量 Gate 3 NLI 兜底”**：先精做 4 类核心意图 + 300 条高质量独立 Oracle + 引导式降级，15 分钟仅承诺首次响应。
 5. **严禁实现“单会话实体 Bitmap 对称差反差分守卫”、全功能自研 `ontology_studio` GUI 双写编辑器与多租户物理隔离**：隐私防线改用安全切片白名单 + `k>=10` + 支配规则；配置唯一走 Git PR；控制面仅预留 `tenant_id` 列先跑单租户。
