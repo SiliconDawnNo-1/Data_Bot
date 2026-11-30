@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -94,7 +95,11 @@ class ExtensionRegistry:
         started = time.perf_counter()
 
         async def _invoke() -> Any:
-            result = fn(*args, **kwargs)
+            # 同步实现（如 [P3] VizCompiler 纯函数）放入线程池：wait_for 才能真正抢占超时，
+            # 且插件内的同步阻塞不会卡死事件循环（failure_policy 才能按 100ms 生效）。
+            if inspect.iscoroutinefunction(fn):
+                return await fn(*args, **kwargs)
+            result = await asyncio.to_thread(fn, *args, **kwargs)
             if asyncio.iscoroutine(result):
                 return await result
             return result

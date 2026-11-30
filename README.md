@@ -52,3 +52,25 @@ cd deploy/orbstack
 ```
 
 组件范围、资源上限、OrbStack 适配细节（Doris `vm.max_map_count` / swap 检查 / 内存压缩，Gravitino PG 后端建表）见 [`deploy/orbstack/README.md`](deploy/orbstack/README.md)。
+
+### 启动 `databot-engine`（C1 零信任网关 + Host FSM + SSE）
+
+```bash
+uv run python -m services          # 默认 http://127.0.0.1:8000
+```
+
+本地零信任令牌为 `Authorization: Bearer dev:<user_id>`（`u_sales_east` / `u_sales_south` / `u_exec_ceo` / `u_fin_analyst`），
+所有请求必须同时携带 `X-Tenant-Id: default` 与 `X-Request-Id`，写接口（问数/取消/反馈）还必须携带 `Idempotency-Key`。
+
+```bash
+curl -N -X POST http://127.0.0.1:8000/api/v1/chat/queries \
+  -H 'Authorization: Bearer dev:u_sales_east' \
+  -H 'X-Tenant-Id: default' \
+  -H 'X-Request-Id: demo-trace-0001' \
+  -H 'Idempotency-Key: demo-idem-0001' \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"2026年10月销售净收入","session_id":"demo-session-001","reference_date":"2026-11-15"}'
+```
+
+其余端点：`GET /api/v1/workbench/bootstrap`、`POST /api/v1/executions/{trace_id}/cancel`、`POST /api/v1/executions/{trace_id}/feedback`；
+SSE 帧的 9 类封闭契约见 [`contracts/events_and_sse.py`](contracts/events_and_sse.py)。

@@ -220,6 +220,36 @@ def compile_plan(plan, *, security, ground: Step3OntologyGrounding, anchors, com
     )
 
 
+def sse_headers(user_id: str, trace_id: str, *, tenant_id: str = "default") -> dict[str, str]:
+    """标准零信任请求头（Bearer dev 令牌 + 租户 + 追踪 + 幂等键）。"""
+    return {
+        "Authorization": f"Bearer dev:{user_id}",
+        "X-Tenant-Id": tenant_id,
+        "X-Request-Id": trace_id,
+        "Idempotency-Key": f"idem-{trace_id}",
+    }
+
+
+def parse_sse_frames(text: str) -> list[tuple[str, dict]]:
+    """解析 ``text/event-stream`` 响应为 ``(event, data)`` 序列。"""
+    import json
+
+    frames: list[tuple[str, dict]] = []
+    for block in text.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        event: str | None = None
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                event = line[len("event: ") :]
+            elif line.startswith("data: "):
+                data_lines.append(line[len("data: ") :])
+        if event is not None:
+            frames.append((event, json.loads("\n".join(data_lines))))
+    return frames
+
+
 __all__ = [
     "all_scope_user",
     "anchor",
@@ -229,8 +259,10 @@ __all__ = [
     "filter_binding",
     "grounding",
     "metric_plan",
+    "parse_sse_frames",
     "per_metric_time",
     "scoped_user",
     "segment_binding",
+    "sse_headers",
     "weight_binding",
 ]
