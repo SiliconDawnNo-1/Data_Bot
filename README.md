@@ -41,6 +41,8 @@
 | **10** | [`schemas/testing/redteam_and_boundary_acceptance_spec.yaml`](schemas/testing/redteam_and_boundary_acceptance_spec.yaml) | **CI 硬门禁对抗与验收规范**：统一 `RT-01`~`RT-18` 18 条 CI 必绿用例、10 类合成数据陷阱、4 类标准测试身份与 L1–L4 性能/Chaos 基线。 |
 | **11** | [`docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md`](docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md)<br>[`docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md`](docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md)<br>[`docs/adr/ADR-0004-component-baseline-upgrade-2026-12.md`](docs/adr/ADR-0004-component-baseline-upgrade-2026-12.md) | **已审批合入的架构决策记录（Accepted & Merged）**：完整保留 Multi-Agent 深度架构评审证据链、引导体验/治理/SPI 详细协议与 OrbStack 本地拓扑规范；ADR-0004 记录 2026-12 组件基线升级（PG 18 / Redis 8 / MySQL 8.4 / Doris 4.1 / Gravitino 1.3 / Python 3.13）与回滚机制。 |
 | **12** | [`deploy/orbstack/`](deploy/orbstack/README.md) | **v1 本地端到端组件栈 CambriX（可运行真源）**：PG 18 + pgvector 0.8.7 / Redis 8.12 / MySQL 8.4 LTS / Doris 4.1.5 / Gravitino 1.3.1 的 Compose、初始化脚本、Gravitino bootstrap 与 25 项基线健康检查（启用 `--profile engine` 时 28 项）。版本矩阵与升级回滚见 [`COMPATIBILITY.md`](deploy/orbstack/COMPATIBILITY.md)。 |
+| **13** | [`docs/engineering/00-delivery-pipeline-v1.md`](docs/engineering/00-delivery-pipeline-v1.md) | **工程交付流程 v1（Issue → Agent → PR → 人工合并）**：Issue 契约、优先级与 WIP、CI 门禁矩阵、PR 风险模板、`/pick-issue` 与失败模式。 |
+| **14** | [`docs/research/04-agentic-sdlc-and-software-factory.md`](docs/research/04-agentic-sdlc-and-software-factory.md) | **Agentic SDLC 与软件工厂调研**：Claude Code 的确定性/非确定性指令与验证闭环、Warp 七层栈与 triage/spec/verify/merge-risk 流水线、工程判断与落地边界。 |
 
 ---
 

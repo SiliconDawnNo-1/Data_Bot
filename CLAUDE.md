@@ -68,3 +68,8 @@
    - Doris 4.x all-in-one 官方入口自行写入 `priority_networks=127.0.0.1/32`（单容器模式），项目脚本不得重复注入；Compose 仍固定 `172.28.0.0/16` 与 Doris `172.28.0.10` 以保持容器身份稳定。
    - Gravitino 启动脚本会重写 `gravitino.conf`，实体库只能通过 `GRAVITINO_ENTITY_STORE_RELATIONAL_*` 环境变量配置；Gravitino 1.3.x 的 `GRAVITINO_HOME=/opt/gravitino`，PG schema 必须由 `init/gravitino/schema-1.3.0.sql` 预建。
    - 以上均为本地开发适配，生产部署不得沿用 `privileged` / 跳过检查。
+
+## 工程门禁与交付
+
+- 提交前运行 `bash scripts/gate.sh`（ruff + L1 + L3 + L4，约 15 秒）；PR 必须通过 GitHub required check `gate`。
+- 交付流程（Issue → Agent → PR → 人工合并）见 `docs/engineering/00-delivery-pipeline-v1.md`；Agent 领取 Issue 用 `/pick-issue`。

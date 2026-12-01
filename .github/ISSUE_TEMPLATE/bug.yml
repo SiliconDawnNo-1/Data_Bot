@@ -1,0 +1,99 @@
+name: Bug 报告
+description: 报告数据错误、接口异常、UI 故障或回归
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前先搜索是否已有同类 Issue。交付流程见 `docs/engineering/00-delivery-pipeline-v1.md`。
+        缺少验收标准的 Issue 会被标记 `needs-info`，Agent 不会开始实现。
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景与现象
+      description: 发生了什么，在哪个模块、接口或页面。尽量附 trace_id、日志或截图。
+      placeholder: "例如：POST /api/v1/chat/queries 返回 500，trace_id=..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤与期望
+      description: 写出可重复的步骤，并说明期望结果与实际结果。
+      placeholder: |
+        1. ...
+        2. ...
+        期望：
+        实际：
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 可执行、可判定的条件。每条最好能对应一个测试、一条命令或一张截图。
+      placeholder: |
+        - [ ] 新增回归测试 ...
+        - [ ] 同一请求返回 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围与非目标
+      description: 明确本次要改什么，以及明确不做什么，防止夹带无关修复。
+      placeholder: |
+        范围：
+        非目标：
+    validations:
+      required: true
+
+  - type: dropdown
+    id: impact
+    attributes:
+      label: 影响面
+      options:
+        - 数据正确性
+        - 安全与权限
+        - 接口 / 契约
+        - 前端 / 工作台
+        - 性能 / 稳定性
+        - 文档 / 工程
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 建议优先级
+      description: 维护者会转成 priority:P? 标签。P0 表示数据错误、安全漏洞或主干不可用。
+      options:
+        - P0 数据错误 / 安全 / 主干不可用
+        - P1 当前里程碑必须
+        - P2 可排期
+        - P3 清理 / 想法
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据
+      description: trace_id、日志、SQL、截图、相关文件路径。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过现有 Issue，没有重复。
+          required: true
+        - label: 正文不含密钥、token 或个人敏感信息。
+          required: true
