@@ -53,6 +53,10 @@ cd deploy/orbstack
 
 组件范围、资源上限、OrbStack 适配细节（Doris `vm.max_map_count` / swap 检查 / 内存压缩，Gravitino PG 后端建表）见 [`deploy/orbstack/README.md`](deploy/orbstack/README.md)。
 
+数据库/缓存/元数据的**宿主地址、端口、库名、账号与客户端命令**统一见
+[`docs/database/README.md`](docs/database/README.md)；本机随时运行
+`deploy/orbstack/scripts/access-info.sh` 查看当前端口与凭据变量（默认隐藏密码）。
+
 ### 启动 `databot-engine`（C1 零信任网关 + Host FSM + SSE）
 
 ```bash
