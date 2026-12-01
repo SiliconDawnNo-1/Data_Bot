@@ -15,6 +15,7 @@ argument-hint: "[issue-number]"
 - 不修改分支保护、仓库设置或他人的 PR。
 - 不夹带 Issue 范围外的修复。发现相邻问题就新开 Issue，不在本 PR 里顺手改。
 - 不提交 `.env`、密钥、token 或个人路径。
+- 不把未运行的测试写成通过。`stack=off` 时，PR 必须注明 L3/L4 未验证。
 - 如果信息不足，停下来提问。猜测比不做更贵。
 
 # 步骤
@@ -136,7 +137,7 @@ git switch -c "<type>/<N>-<slug>" origin/dev
 bash scripts/gate.sh
 ```
 
-红灯就修，最多两轮。两轮后仍红：
+`gate.sh` 自动探测 CambriX：栈在线时加跑 L3/L4，离线时输出 `stack=off`。如果 CambriX 可用，优先运行 `bash scripts/gate.sh stack`，确保红队与 Chaos 真的跑过。红灯就修，最多两轮。两轮后仍红：
 
 ```bash
 gh issue comment <N> --body "门禁连续失败，最后一次输出：...（附关键日志）"
