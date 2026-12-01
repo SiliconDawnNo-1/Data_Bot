@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Gate (offline: ruff + L1)
+      - name: Gate (offline)
         run: bash scripts/gate.sh offline
 
       # 咨询项：mypy strict 仍有历史错误，清零后改为阻断门禁。
