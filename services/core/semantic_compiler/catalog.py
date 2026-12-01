@@ -178,6 +178,11 @@ class SemanticCatalog:
     def is_dag_metric(self, metric_uri: str) -> bool:
         return metric_uri == self.health_metric_uri
 
+    def is_certified(self, metric_uri: str) -> bool:
+        """指标是否已进入认证语义层（供 [P2] 编译剧本前 fail-fast 核验）。"""
+
+        return metric_uri in self._spec_hashes
+
     def metric_uris(self) -> tuple[str, ...]:
         return tuple(self._metrics) + (self.health_metric_uri,)
 

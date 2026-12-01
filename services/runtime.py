@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import asyncpg
 from fastapi import FastAPI
@@ -43,6 +45,7 @@ from services.core.identity import PgSecurityContextProvider
 from services.core.intent_engine import IntentEngine, OpenAiCompatibleSlotLlm
 from services.core.query_engine import CoreQueryEngine
 from services.core.runtime_settings import RuntimeSettings, runtime_settings
+from services.core.sandbox import SandboxRunner
 from services.core.semantic_compiler import SemanticCompiler, default_catalog
 from services.core.spi.registry import ExtensionRegistry
 from services.extensions.ext_correction_gov import (
@@ -52,6 +55,8 @@ from services.extensions.ext_correction_gov import (
     PgRuleRepository,
 )
 from services.extensions.ext_correction_gov import build_router as build_correction_router
+from services.extensions.ext_guided_skills import GuidedSkillsService, PlaybookExecutor
+from services.extensions.ext_guided_skills import build_router as build_skills_router
 from services.extensions.ext_kpi_launchpad import KpiLaunchpad, PgKpiCardRepository
 from services.extensions.ext_kpi_launchpad import build_router as build_kpi_router
 from services.extensions.ext_kpi_scheduler import (
@@ -61,6 +66,13 @@ from services.extensions.ext_kpi_scheduler import (
     PgSubscriptionRepository,
 )
 from services.extensions.ext_kpi_scheduler import build_router as build_scheduler_router
+from services.extensions.ext_proactive_insights import (
+    AntiFatigueConfig,
+    InMemoryDeliveryLedger,
+    InMemorySeriesRepository,
+    InMemoryUsageRepository,
+    ProactiveInsights,
+)
 from services.extensions.ext_user_memory import PgMemoryRepository, UserMemoryProvider
 from services.extensions.ext_user_memory import build_router as build_memory_router
 from services.extensions.ext_viz_trace import VizTraceCompiler
@@ -73,6 +85,23 @@ def _limit(flags: FeatureFlags, name: str, key: str, default: int) -> int:
     limits = extra.get("limits") or {}
     value = limits.get(key, default)
     return int(value) if isinstance(value, (int, float)) else default
+
+
+def _anti_fatigue_config(flags: FeatureFlags) -> AntiFatigueConfig:
+    extra = flags.extension("ext_proactive_insights").model_extra or {}
+    limits = extra.get("anti_fatigue") or {}
+
+    def get(key: str, default: float) -> float:
+        value = limits.get(key, default)
+        return float(value) if isinstance(value, (int, float)) else default
+
+    return AntiFatigueConfig(
+        min_history_points=int(get("min_history_points", 30)),
+        max_p_value=get("max_p_value", 0.01),
+        max_daily_digest=int(get("max_daily_digest_per_user", 1)),
+        max_weekly_push=int(get("max_weekly_push_per_user", 3)),
+        dedup_hours=int(get("dedup_same_root_hours", 72)),
+    )
 
 
 def select_token_verifier(*, profile: str, override: TokenVerifier | None = None) -> TokenVerifier:
@@ -180,6 +209,38 @@ async def build_services(
         )
         registry.register("ext_correction_gov", governor)
         extension_routers.append(build_correction_router(governor))
+
+        skills = GuidedSkillsService(
+            runner=SandboxRunner(),
+            metric_catalog=catalog,
+            executor=PlaybookExecutor(
+                query_engine,
+                max_user_concurrency=config.loop_and_budget_caps.user_max_concurrent_slots,
+                deadline_ms=int(
+                    (config.lanes["L2_RCA_SKILL"].model_extra or {}).get(
+                        "v1_local_deadline_ms", 15000
+                    )
+                ),
+            ),
+            clock=lambda: datetime.now(ZoneInfo(config.calendar.timezone)).date(),
+        )
+        registry.register("ext_guided_skills", skills)
+        extension_routers.append(build_skills_router(skills))
+
+        # [P5] 纯异步 worker：v1 本地只注册 SPI 能力与反疲劳内核；
+        # 序列/用量数据源与 PG 触达账本由 Stage C 运维接入后再启动定时巡检。
+        # 任何没有确定性 Top-K 归因的候选都会被内核丢弃，绝不产生裸告警。
+        registry.register(
+            "ext_proactive_insights",
+            ProactiveInsights(
+                series=InMemorySeriesRepository(),
+                usage=InMemoryUsageRepository(),
+                ledger=InMemoryDeliveryLedger(),
+                attribution=lambda metric_uri, points: None,
+                audience=lambda tenant_id, domain_id: (),
+                config=_anti_fatigue_config(flags),
+            ),
+        )
 
     llm_enabled = bool(settings.llm_api_key) if use_llm is None else use_llm
     intent_engine = IntentEngine(

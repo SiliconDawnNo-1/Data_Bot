@@ -1,0 +1,76 @@
+# ============================================================================
+# Data_Bot 数据团队认证分析技能（Curated Analytical Skills）唯一配置真源
+# 依据: ADR-0003 场景 2（三大标杆 Skill）+ roadmap Milestone 6
+# 铁律: Skill 内嵌零裸 SQL；剧本只声明参数化 CanonicalQueryPlan 骨架，
+#       运行时 100% 复用 Core 编译器 / Gate / QCRG；归因只调用 core/sandbox 白名单函数。
+# ============================================================================
+
+schema_version: "1.0"
+
+# 槽位类型约定（validate_slots 统一校验，未知类型直接拒绝）：
+#   metric_uri      -> 必须命中本技能 allowed_metric_uris
+#   time_window     -> 预设名或 {start_date,end_date,comparison_start_date,comparison_end_date}
+# 纪律：只声明编译期真实生效的槽位；任何“校验通过但不影响剧本”的槽位一律不得出现。
+
+skills:
+  - skill_uri: "skill://sales/revenue_drop_diagnosis@v1"
+    display_name: "营收异动诊断"
+    domain_id: "sales"
+    summary: "定位营收下滑的 Top-3 根因切片，给出 JS 散度 Surprise 与解释力排序"
+    subject_terms: ["营收", "营业收入", "收入", "净收入", "销售额", "业绩", "交易额", "GMV"]
+    cue_terms: ["为什么", "怎么", "掉了", "下滑", "下降", "跌", "少了", "异动", "原因", "诊断", "复盘", "异常"]
+    strong_phrases: ["营收怎么掉了", "业绩下滑原因", "收入异动", "营收下降原因", "营收诊断", "收入为什么下降"]
+    attribution_operator: "adtributor_surprise"
+    attribution_keys: { group_key: "dimension_value", value_key: "value" }
+    default_metric_uri: "metric://sales/net_revenue@v1"
+    allowed_metric_uris:
+      - "metric://sales/net_revenue@v1"
+      - "metric://sales/payment_collected@v1"
+    max_subqueries: 8
+    slots:
+      - { name: "target_metric", required: true, type: "metric_uri" }
+      - { name: "time_window", required: true, type: "time_window", default: "LAST_7D_VS_PRIOR_WEEK" }
+    playbook:
+      - { step_id: "baseline_net_revenue", period: "BASELINE", metric_uris: ["metric://sales/net_revenue@v1"] }
+      - { step_id: "current_net_revenue", period: "CURRENT", metric_uris: ["metric://sales/net_revenue@v1"] }
+
+  - skill_uri: "skill://ops/cohort_retention_playbook@v1"
+    display_name: "同期群留存复盘"
+    domain_id: "ops"
+    summary: "计算同期群留存衰减斜率、异常断崖期与渠道留存剪刀差"
+    subject_terms: ["留存", "新客", "同期群", "复购", "拉新", "老客", "cohort", "次月留存", "七日留存"]
+    cue_terms: ["怎么样", "好不好", "质量", "变化", "变了", "变大", "变宽", "断了", "断崖", "下滑", "下降", "异常", "复盘", "对比", "差距", "趋势", "哪一期"]
+    strong_phrases: ["留存怎么样", "拉新质量", "同期群复盘", "留存下滑", "留存断崖", "渠道留存剪刀差"]
+    attribution_operator: "cohort_curve_drift"
+    attribution_keys: {}
+    default_metric_uri: "metric://ops/new_customer_retention@v1"
+    allowed_metric_uris:
+      - "metric://ops/new_customer_retention@v1"
+    max_subqueries: 12
+    slots:
+      - { name: "target_metric", required: true, type: "metric_uri" }
+      - { name: "time_window", required: true, type: "time_window", default: "LAST_30D_VS_PRIOR_30D" }
+    playbook:
+      - { step_id: "baseline_cohort_matrix", period: "BASELINE", metric_uris: ["metric://ops/new_customer_retention@v1"] }
+      - { step_id: "current_cohort_matrix", period: "CURRENT", metric_uris: ["metric://ops/new_customer_retention@v1"] }
+
+  - skill_uri: "skill://finance/margin_bridge_review@v1"
+    display_name: "毛利桥接复盘"
+    domain_id: "finance"
+    summary: "把毛利率异动精确拆解为结构效应与费率效应，并用瀑布桥校验残差"
+    subject_terms: ["毛利", "毛利率", "毛利额", "毛利桥", "成本", "成本结构", "对账", "收入口径", "利润", "费率效应", "结构效应"]
+    cue_terms: ["为什么", "怎么", "下降", "下滑", "变薄", "差异", "拆解", "复盘", "对齐", "结构", "费率", "异常"]
+    strong_phrases: ["毛利为什么下降", "毛利率变薄", "毛利拆解", "毛利桥接", "收入口径差异", "结构效应", "费率效应"]
+    attribution_operator: "mix_vs_rate_shift"
+    attribution_keys: { group_key: "merchant_id", revenue_key: "revenue_amt", profit_key: "gross_profit_amt" }
+    default_metric_uri: "metric://finance/gross_margin_rate@v1"
+    allowed_metric_uris:
+      - "metric://finance/gross_margin_rate@v1"
+    max_subqueries: 10
+    slots:
+      # 会计期间必须由用户显式确认（未锁账期间不得默认取数）
+      - { name: "time_window", required: true, type: "time_window" }
+      - { name: "target_metric", required: false, type: "metric_uri" }
+    playbook:
+      - { step_id: "baseline_margin", period: "BASELINE", metric_uris: ["metric://finance/gross_margin_rate@v1"] }
+      - { step_id: "current_margin", period: "CURRENT", metric_uris: ["metric://finance/gross_margin_rate@v1"] }

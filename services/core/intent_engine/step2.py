@@ -16,6 +16,7 @@ from services.core.config import feature_flags
 from .errors import IntentEngineError
 from .llm_client import SlotLlm
 from .ontology_index import OntologyIndex
+from .query_semantics import asks_cross_domain
 
 _WEIGHT_RE = re.compile(
     r"(?:把|将)?\s*(?P<target>[一-龥A-Za-z0-9_]{1,16}?)\s*的?\s*权重\s*(?:调|改|设|提升|降)?\s*(?:到|为|至)?\s*(?P<pct>\d+(?:\.\d+)?)\s*%"
@@ -31,7 +32,6 @@ _DOMAIN_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("财务部", "财务口径", "财务"), "finance"),
 )
 _COMPANY_WIDE_TOKENS = ("公司整体", "全公司", "整个公司", "公司层面", "集团整体")
-_MULTI_DOMAIN_TOKENS = ("三部门", "三个部门", "各部门", "多部门")
 _GUIDED_TOKENS = ("能分析什么", "有哪些指标", "可以问什么", "能查什么", "推荐些")
 _DRILL_TOKENS = ("按", "分", "各", "每个", "top", "TOP", "Top")
 
@@ -156,7 +156,7 @@ def _detect_intent(
 def _detect_domain(query: str):
     if any(token in query for token in _COMPANY_WIDE_TOKENS):
         return "COMPANY_WIDE", None
-    if any(token in query for token in _MULTI_DOMAIN_TOKENS):
+    if asks_cross_domain(query):
         return "MULTI_DOMAIN_COMPARE", None
     for tokens, domain in _DOMAIN_HINTS:
         if any(token in query for token in tokens):

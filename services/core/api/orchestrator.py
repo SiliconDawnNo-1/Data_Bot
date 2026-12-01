@@ -40,7 +40,11 @@ from contracts.events_and_sse import (
     TraceStepFrame,
 )
 from contracts.extension_dto import ArrowTableMeta
-from contracts.intent_dsl_v3 import IntentPipelineResult
+from contracts.intent_dsl_v3 import (
+    IntentPipelineResult,
+    SkillHandoffPayload,
+    Step4DisambiguationGate,
+)
 from contracts.receipt import VerifiableDataReceipt, to_jsonable
 from contracts.security import UserSecurityContext
 from redis.exceptions import RedisError
@@ -61,6 +65,7 @@ from services.core.host_fsm import (
     ThreadBlackboard,
 )
 from services.core.intent_engine import IntentEngine, IntentEngineError, IntentRequest
+from services.core.intent_engine.query_semantics import asks_cross_domain
 from services.core.semantic_compiler import (
     CompiledBundle,
     CompileInput,
@@ -77,6 +82,7 @@ from .errors import ApiError
 _VIZ_EXTENSION = "ext_viz_trace"
 _MEMORY_EXTENSION = "ext_user_memory"
 _CORRECTION_EXTENSION = "ext_correction_gov"
+_SKILLS_EXTENSION = "ext_guided_skills"
 _WEIGHT_KEY_RE = re.compile(r"\b(w_[A-Za-z0-9_]+)\b")
 ColumnDataType = Literal["string", "int", "decimal", "date", "bool"]
 _logger = logging.getLogger(__name__)
@@ -132,6 +138,32 @@ def _error_frame(trace_id: str, exc: ApiError) -> ErrorFrame:
         retryable=exc.retryable,
         details=exc.details,
     )
+
+
+#: 跨部门问法与 Step 2 分类共用同一语义真源（见 ``intent_engine.query_semantics``）。
+
+
+
+def _skill_handoff_allowed(pipeline: IntentPipelineResult, *, query: str = "") -> bool:
+    """[P2] 技能接管的门控边界（纯函数，可单测）。"""
+
+    gate = pipeline.step4_disambiguation_gate
+    slots = pipeline.step2_intent_slots
+    if gate.gate_decision in (
+        "AUTO_LOCKED",
+        "HARD_REJECT_PERMISSION",
+        "HARD_REJECT_GRAIN_MISMATCH",
+    ):
+        return False
+    if gate.gate_decision == "REQUIRE_USER_CLARIFICATION":
+        payload = gate.clarification_card_payload
+        if payload is None or payload.reason_code != "MISSING_REQUIRED_SLOT":
+            return False
+    elif gate.gate_decision != "OUT_OF_SCOPE_GUIDED":
+        return False
+    if slots.domain_intent in ("COMPANY_WIDE", "MULTI_DOMAIN_COMPARE"):
+        return False
+    return not asks_cross_domain(query)
 
 
 class QueryOrchestrator:
@@ -303,6 +335,10 @@ class QueryOrchestrator:
                 yield DoneFrame(trace_id=trace_id, fsm_final_state=fsm_state)
                 return
 
+            # 1.5) [P2] Hook_PostStep2 认证技能路由（FAIL_OPEN：失败/未命中一律回落核心主干）
+            pipeline, skill_degradation = await self._maybe_skill_handoff(ctx, pipeline)
+            if skill_degradation:
+                extra_degradations.append(skill_degradation)
             gate = pipeline.step4_disambiguation_gate
             step4_state = gate.gate_decision
             understand_ms = int((time.perf_counter() - begin) * 1000)
@@ -763,6 +799,92 @@ class QueryOrchestrator:
     # ------------------------------------------------------------------
     # 增强环钩子（FAIL_OPEN：失败只降级，绝不阻断主干）
     # ------------------------------------------------------------------
+    async def _maybe_skill_handoff(
+        self, ctx: QueryContext, pipeline: IntentPipelineResult
+    ) -> tuple[IntentPipelineResult, str | None]:
+        """[P2] Hook_PostStep2：命中认证技能（≥ ``match_min_score``）时接管槽位引导。
+
+        接管边界（POLA，防止把可回答问题降级成表单）：
+
+        - ``AUTO_LOCKED`` / 两种 ``HARD_REJECT``：一律不接管（核心能答或安全拒绝）；
+        - ``REQUIRE_USER_CLARIFICATION``：仅允许 ``MISSING_REQUIRED_SLOT``（确实未识别出
+          可查询指标时，技能才是更好的引导），绝不覆盖 RT-01 口径确认 / RT-09 阈值 /
+          跨域歧义三类受保护澄清；
+        - ``OUT_OF_SCOPE_GUIDED``：允许诊断类问题交给认证技能；
+        - ``COMPANY_WIDE`` 或无域权限叠加的高管泛问：不接管，先澄清口径；
+        - 只通过 SPI 调用扩展，Core 不 import 任何扩展实现（DIP）。
+        """
+
+        if not _skill_handoff_allowed(pipeline, query=ctx.query):
+            return pipeline, None
+        try:
+            matched = await self._registry.call(
+                _SKILLS_EXTENSION,
+                "match_skills",
+                pipeline.step2_intent_slots,
+                ctx.security,
+                query=ctx.query,
+                fallback=(),
+            )
+        except (LookupError, AttributeError):
+            return pipeline, None
+        if not matched.called:
+            return pipeline, None
+        if matched.degraded:
+            return pipeline, matched.degradation_code
+        candidates = tuple(matched.value or ())
+        if not candidates:
+            return pipeline, None
+        top = max(candidates, key=lambda candidate: candidate.match_score)
+        min_score = self._extension_limit_float(_SKILLS_EXTENSION, "match_min_score", 0.75)
+        if top.match_score < min_score:
+            return pipeline, None
+        # 显式域提示必须与技能域一致；高管全域账号无明确线索时先澄清口径
+        skill_domain = top.skill_uri.split("://", 1)[-1].split("/", 1)[0]
+        explicit_hint = pipeline.step2_intent_slots.explicit_domain_hint
+        if explicit_hint is not None and explicit_hint != skill_domain:
+            return pipeline, None
+        if (
+            ctx.security.primary_domain_id == "executive_cross_domain"
+            and explicit_hint is None
+            and skill_domain != "executive_cross_domain"
+        ):
+            return pipeline, None
+
+        try:
+            validated = await self._registry.call(
+                _SKILLS_EXTENSION,
+                "validate_slots",
+                top.skill_uri,
+                {},
+                ctx.security,
+                fallback=None,
+            )
+        except (LookupError, AttributeError):
+            return pipeline, None
+        if validated.degraded:
+            return pipeline, validated.degradation_code
+        if validated.value is None:
+            return pipeline, None
+
+        handoff = SkillHandoffPayload(
+            skill_uri=top.skill_uri,
+            prefilled_slots=dict(validated.value.normalized_slots),
+            missing_required_slots=tuple(validated.value.missing_slots),
+        )
+        current_gate = pipeline.step4_disambiguation_gate
+        new_gate = Step4DisambiguationGate(
+            gate_decision="GUIDED_SKILL_HANDOFF",
+            locked_domain_id=None,
+            score_delta=current_gate.score_delta,
+            grain_compatibility_status="NOT_APPLICABLE",
+            skill_handoff_payload=handoff,
+        )
+        updated = pipeline.model_copy(
+            update={"step4_disambiguation_gate": new_gate, "step5_canonical_dsl": None}
+        )
+        return updated, None
+
     async def _fetch_memory(self, ctx: QueryContext) -> Any:
         max_tokens = self._extension_limit(_MEMORY_EXTENSION, "max_context_pack_tokens", 400)
         try:
@@ -839,6 +961,15 @@ class QueryOrchestrator:
         limits = extra.get("limits") or {}
         value = limits.get(key, default)
         return int(value) if isinstance(value, (int, float)) else default
+
+    def _extension_limit_float(self, name: str, key: str, default: float) -> float:
+        try:
+            extra = self._flags.extension(name).model_extra or {}
+        except KeyError:
+            return default
+        limits = extra.get("limits") or {}
+        value = limits.get(key, default)
+        return float(value) if isinstance(value, (int, float)) else default
 
     # ------------------------------------------------------------------
     # FSM / 帧辅助

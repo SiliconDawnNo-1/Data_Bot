@@ -167,3 +167,33 @@ async def test_rt03_spoofed_previous_security_cannot_bypass_inheritance_check() 
     )
     assert second.step1_temporal_coref.inheritance_security_verified is False
     assert second.step1_temporal_coref.inherited_from_trace_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "三部门收入为什么下降",
+        "各个部门收入为什么下降",
+        "每个部门收入为什么下降",
+        "全部部门收入为什么下降",
+        "哪个事业部收入异常",
+        "各团队收入为什么下降",
+        "两部门收入为什么下降",
+        "部门之间的收入为什么下降",
+        "所有的部门收入为什么下降",
+        "每个业务部门收入为什么下降",
+        "各业务部门收入为什么下降",
+        "各个业务部门收入为什么下降",
+        "分部门收入为什么下降",
+        "按部门收入为什么下降",
+        "部门维度收入为什么下降",
+        "分团队收入为什么下降",
+        "按业务线收入为什么下降",
+        "部门层面收入为什么下降",
+    ],
+)
+async def test_cross_domain_phrasings_are_classified_multi_domain(query: str) -> None:
+    result = await _run(_engine(), query, scoped_user())
+    assert result.step2_intent_slots.domain_intent == "MULTI_DOMAIN_COMPARE"
+    assert result.step4_disambiguation_gate.gate_decision != "AUTO_LOCKED"

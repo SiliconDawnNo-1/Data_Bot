@@ -33,6 +33,7 @@ from contracts.extension_dto import (
     SnapshotRunReceipt,
 )
 from contracts.intent_dsl_v3 import CanonicalQueryPlan, SkillMatchCandidate, Step2IntentSlots
+from contracts.sandbox import SandboxExecution
 from contracts.security import UserSecurityContext
 
 
@@ -75,6 +76,24 @@ class SecurityContextProvider(Protocol):
 
 
 @runtime_checkable
+class SandboxOperator(Protocol):
+    """无网白名单统计沙箱执行器（供 [P2]/[P5] 做确定性归因，零 LLM 口算）。
+
+    只允许调用 ``config/guardrails.yaml`` 中声明的白名单函数；输出强制
+    ``EXPLORATORY``。扩展只依赖本协议，不 import ``services.core.sandbox`` 实现。
+    """
+
+    def run(self, function_name: str, *args: object, **kwargs: object) -> SandboxExecution: ...
+
+
+@runtime_checkable
+class MetricCatalog(Protocol):
+    """指标认证目录（[P2] 编译剧本前核验指标是否已进入认证语义层）。"""
+
+    def is_certified(self, metric_uri: str) -> bool: ...
+
+
+@runtime_checkable
 class MemoryProvider(Protocol):
     """[P1] 异步用户记忆与上下文包提供者 — FAIL_OPEN, timeout 50ms。"""
 
@@ -92,7 +111,7 @@ class SkillRegistry(Protocol):
     """[P2] 认证分析技能注册与剧本编排 — FAIL_OPEN, timeout 150ms。"""
 
     async def match_skills(
-        self, step2_slots: Step2IntentSlots, ctx: UserSecurityContext
+        self, step2_slots: Step2IntentSlots, ctx: UserSecurityContext, *, query: str = ""
     ) -> Sequence[SkillMatchCandidate]: ...
 
     async def validate_slots(
@@ -100,7 +119,12 @@ class SkillRegistry(Protocol):
     ) -> SlotValidationResult: ...
 
     async def compile_playbook(
-        self, skill_uri: str, verified_slots: dict, ctx: UserSecurityContext
+        self,
+        skill_uri: str,
+        verified_slots: dict,
+        ctx: UserSecurityContext,
+        *,
+        reference_date: object | None = None,
     ) -> PlaybookExecutionPlan: ...
 
 
@@ -142,7 +166,7 @@ class InsightClusterer(Protocol):
     ) -> Sequence[InsightCandidate]: ...
 
     async def dispatch_with_throttling(
-        self, candidates: Sequence[InsightCandidate]
+        self, candidates: Sequence[InsightCandidate], *, tenant_id: str, domain_id: str
     ) -> DispatchSummary: ...
 
 
@@ -212,8 +236,10 @@ __all__ = [
     "InsightClusterer",
     "KpiLaunchpadService",
     "MemoryProvider",
+    "MetricCatalog",
     "QueryEngine",
     "QueryEngineError",
+    "SandboxOperator",
     "SecurityContextProvider",
     "SkillRegistry",
     "SnapshotScheduler",

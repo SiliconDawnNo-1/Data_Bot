@@ -120,7 +120,7 @@ extensions:
     plugin_id: "P2"
     spi_protocol: "SkillRegistry"
     wave: 3
-    enabled: false                           # Wave 3 开启 (v1 Stage A 可单独开单测)
+    enabled: true                            # Wave 3 已交付（M6）
     mount_points: ["Hook_PostStep2"]
     timeout_ms: 150                          # 路由超时
     failure_policy: "FAIL_OPEN"
@@ -134,7 +134,9 @@ extensions:
     plugin_id: "P5"
     spi_protocol: "InsightClusterer"
     wave: 3
-    enabled: false                           # Wave 3 开启
+    enabled: false                           # M6：检测/聚类/反疲劳内核与 SPI 已交付；
+                                             # 定时 worker、真实序列/用量数据源与 PG 触达账本
+                                             # 由 Stage C 运维接入后再开启（避免空转假能力）
     mount_points: ["AsyncWorker_Clustering", "Event_QueryExecuted", "Event_KpiSnapshotMaterialized"]
     timeout_ms: 0                            # 纯异步
     failure_policy: "ASYNC_ISOLATED"
