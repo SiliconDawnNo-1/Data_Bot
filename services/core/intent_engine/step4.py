@@ -15,10 +15,12 @@ from contracts.intent_dsl_v3 import (
     Step4DisambiguationGate,
 )
 from contracts.security import UserSecurityContext
+from contracts.semantic_evidence import CoverageReport
 
 from services.core.config import feature_flags, guardrails
 
 from .ontology_index import OntologyIndex
+from .semantic import describe_coverage
 
 
 def run_step4(
@@ -27,6 +29,7 @@ def run_step4(
     *,
     security: UserSecurityContext,
     index: OntologyIndex,
+    coverage_report: CoverageReport | None = None,
 ) -> Step4DisambiguationGate:
     config = guardrails().disambiguation
     allowed = [c for c in grounding.metric_candidates if c.score_breakdown.mls_permission_allowed]
@@ -35,6 +38,18 @@ def run_step4(
     top = allowed[0] if allowed else None
     second = allowed[1] if len(allowed) > 1 else None
     delta = (top.prior_score - second.prior_score) if top and second else (top.prior_score if top else 0.0)
+
+    # 显式指定了部门口径时，绝不能因为该域无权限就静默换成另一个域的可答指标。
+    if slots.explicit_domain_hint is not None:
+        requested = [
+            candidate
+            for candidate in grounding.metric_candidates
+            if candidate.domain_id == slots.explicit_domain_hint
+        ]
+        if requested and not any(
+            candidate.score_breakdown.mls_permission_allowed for candidate in requested
+        ):
+            return _hard_reject_permission(index, requested, delta)
 
     undefined_having = [h for h in slots.raw_having_mentions if not h.is_defined_numeric_literal]
     if undefined_having:
@@ -92,6 +107,31 @@ def run_step4(
                 )
                 for position, item in enumerate(index.guided_alternatives()[:3], start=1)
             ],
+            score_delta=delta,
+        )
+
+    # 覆盖门只消费 Step 2/3 产出的语义证据，不再自己扫描原始 query。
+    if coverage_report is not None and coverage_report.issues:
+        explanation = describe_coverage(coverage_report)
+        if any(issue.action == "OUT_OF_SCOPE" for issue in coverage_report.issues):
+            return _out_of_scope(
+                code="OUT_OF_SCOPE_INTENT",
+                explanation=explanation,
+                alternatives=index.guided_alternatives(),
+                score_delta=delta,
+            )
+        return _clarify(
+            reason="MISSING_REQUIRED_SLOT",
+            title=explanation,
+            options=[
+                ClarificationOption(
+                    option_id="coverage_rephrase",
+                    label="改用可回答的问法",
+                    business_definition="请补充明确的时间范围、过滤条件或分组维度，或从已认证指标中选择。",
+                    default_suggested=True,
+                )
+            ],
+            allow_custom_input=True,
             score_delta=delta,
         )
 

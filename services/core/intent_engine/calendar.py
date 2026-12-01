@@ -104,6 +104,69 @@ _ABS_QUARTER_RE = re.compile(r"(?P<y>20\d{2})年(?:第)?\s*(?P<q>[1-4])\s*季度
 _ABS_MONTH_RE = re.compile(r"(?P<y>20\d{2})年(?P<m>1[0-2]|0?[1-9])月(?:份)?|(?P<y2>20\d{2})-(?P<m2>1[0-2]|0[1-9])(?!-\d)")
 _RECENT_DAYS_RE = re.compile(r"(?:近|最近|过去)\s*(?P<n>\d{1,3})\s*天")
 _RECENT_MONTHS_RE = re.compile(r"(?:近|最近|过去)\s*(?P<n>\d{1,2})\s*个?月")
+_BARE_MONTH_RE = re.compile(r"(?<![0-9年])(?P<m>1[0-2]|[1-9])月(?!\d)")
+
+#: 原始问题里“像时间”的短语。覆盖门用它判断是否存在未被 anchor 吸收的语义，
+#: 从而避免“没识别出来的时间”被静默换成默认窗口。
+_TIME_MENTION_RE = re.compile(
+    r"(?P<abs>20\d{2}\s*年\s*(?:1[0-2]|0?[1-9])\s*月(?:份)?)"
+    r"|(?P<iso>20\d{2}-\d{1,2})"
+    r"|(?P<accumulated>年初至今|今年累计|本年累计|YTD|QTD|MTD)"
+    r"|(?P<rel>(?:上|下|本|这|当|去|今|明)个?(?:月|季度|周|年))"
+    r"|(?P<bare_month>(?:1[0-2]|[1-9])月)"
+    r"|(?P<recent>(?:近|最近|过去)\s*[0-9一二三四五六七八九十]+\s*(?:天|日|周|个?月|年))"
+    r"|(?P<half>(?:上|下)?半年)"
+    r"|(?P<fiscal>(?:本|上|下|去|今|明)?财年)"
+    r"|(?P<quarter>Q[1-4])"
+    r"|(?P<quarter_cn>第[1-4一二三四]季度)"
+    r"|(?P<week_of_month>第[一二三四五六七八九十0-9]+周)"
+    r"|(?P<comparison>周同比|周环比|日环比|同比|环比|同期)",
+    re.IGNORECASE,
+)
+_TIME_MENTION_NORMALIZATION = {
+    "这个月": "本月",
+    "这月": "本月",
+    "当月": "本月",
+    "上个月": "上月",
+    "下个月": "下月",
+    "上个季度": "上季度",
+    "这个季度": "本季度",
+    "这季度": "本季度",
+}
+
+
+def normalize_time_mention(text: str) -> str:
+    compact = re.sub(r"\s+", "", text).replace("份", "")
+    return _TIME_MENTION_NORMALIZATION.get(compact, compact)
+
+
+def find_time_mentions(query: str) -> tuple[str, ...]:
+    """返回问题中所有“像时间/对比”的原始短语（保序去重）。"""
+
+    return tuple(dict.fromkeys(match.group(0) for match in _TIME_MENTION_RE.finditer(str(query))))
+
+
+def uncovered_time_mentions(query: str, anchors: tuple[ResolvedAnchor, ...]) -> tuple[str, ...]:
+    """返回没有被任何 anchor 吸收的时间/对比短语。
+
+    ``同比/环比`` 由 anchor.comparison_offset 吸收；其余短语必须出现在 anchor 的
+    raw_phrase 中才算覆盖。这样 ``本月第一周`` 会暴露 ``第一周``，``10月和11月``
+    会暴露 ``11月``，而不是静默按整月/单月执行。
+    """
+
+    uncovered: list[str] = []
+    normalized_anchors = [normalize_time_mention(anchor.raw_phrase) for anchor in anchors]
+    for mention in find_time_mentions(query):
+        normalized = normalize_time_mention(mention)
+        if normalized in ("同比", "环比", "周同比", "周环比", "日环比", "同期"):
+            if any(anchor.comparison_offset != "NONE" for anchor in anchors):
+                continue
+            uncovered.append(mention)
+            continue
+        if any(normalized in anchor for anchor in normalized_anchors):
+            continue
+        uncovered.append(mention)
+    return tuple(dict.fromkeys(uncovered))
 
 
 class CalendarResolver:
@@ -222,6 +285,13 @@ class CalendarResolver:
         if match:
             months = max(1, int(match["n"]))
             return _add_months(reference, -months), reference, "MONTH", "NATURAL_CALENDAR", False, match.group(0)
+        match = _BARE_MONTH_RE.search(clause)
+        if match:
+            month = int(match["m"])
+            # “11月”在 12 月提出应落到本自然年；在 1 月提出则落到上一年。
+            year = reference.year if month <= reference.month else reference.year - 1
+            start, end = _month_range(year, month)
+            return start, end, "MONTH", "NATURAL_CALENDAR", False, match.group(0)
         if any(token in clause for token in ("今天", "今日", "当天")):
             return reference, reference, "DAY", "NATURAL_CALENDAR", False, "今天"
         if any(token in clause for token in ("昨天", "昨日")):
@@ -236,6 +306,9 @@ class CalendarResolver:
         if any(token in clause for token in ("本月至今", "月初至今", "本月累计")):
             start, _ = _month_range(reference.year, reference.month)
             return start, reference, "DAY", "NATURAL_CALENDAR", True, "本月至今"
+        if any(token in clause for token in ("下个月", "下月")):
+            start, end = _month_range(*_next_month(reference))
+            return start, end, "MONTH", "NATURAL_CALENDAR", False, "下个月"
         if any(token in clause for token in ("上月", "上个月", "上一个")):
             start, end = _month_range(*_previous_month(reference))
             return start, end, "MONTH", "NATURAL_CALENDAR", False, "上月"
@@ -276,6 +349,12 @@ def _detect_comparison(text: str) -> ComparisonOffset:
 
 def _previous_month(reference: date) -> tuple[int, int]:
     total = reference.year * 12 + (reference.month - 1) - 1
+    year, month = divmod(total, 12)
+    return year, month + 1
+
+
+def _next_month(reference: date) -> tuple[int, int]:
+    total = reference.year * 12 + (reference.month - 1) + 1
     year, month = divmod(total, 12)
     return year, month + 1
 

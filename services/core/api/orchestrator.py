@@ -76,7 +76,7 @@ from services.core.semantic_compiler import (
     default_catalog,
 )
 from services.core.spi.registry import ExtensionRegistry
-from services.core.verification_harness import GateFailure
+from services.core.verification_harness import GateFailure, verify_semantics
 
 from .errors import ApiError
 
@@ -308,6 +308,7 @@ class QueryOrchestrator:
         step4_state: str | None = None
         gate1: bool | None = None
         gate2: bool | None = None
+        gate3: bool | None = None
         gate4: bool | None = None
         extra_degradations: list[str] = []
         final_receipt: VerifiableDataReceipt | None = None
@@ -423,8 +424,32 @@ class QueryOrchestrator:
             try:
                 bundle = self._compiler.compile(CompileInput.from_pipeline(pipeline))
                 gate1 = gate2 = True
+                semantic_report = verify_semantics(
+                    pipeline.coverage_report, bundle.interpretation
+                )
+                gate3 = semantic_report.ok
+                if not semantic_report.ok:
+                    first = semantic_report.violations[0]
+                    yield _error_frame(
+                        trace_id,
+                        ApiError(
+                            "ERR_GATE3_SEMANTIC_MISMATCH",
+                            f"{first.code}: {first.message}",
+                            http_status=400,
+                            details={
+                                "gate": "Gate3",
+                                "violations": [
+                                    violation.model_dump(mode="json")
+                                    for violation in semantic_report.violations
+                                ],
+                            },
+                        ),
+                    )
+                    fsm_state = "FAILED"
+                    yield DoneFrame(trace_id=trace_id, fsm_final_state=fsm_state)
+                    return
             except (CompileRejected, GateFailure) as exc:
-                gate1 = gate2 = False
+                gate1 = gate2 = gate3 = False
                 yield _error_frame(
                     trace_id,
                     ApiError(
@@ -592,6 +617,7 @@ class QueryOrchestrator:
                 final_receipt = receipt
 
             verify_payload: dict[str, Any] = {
+                "gate3_semantic_pass": gate3,
                 "gate4_passed": gate4,
                 "certification": receipt.certification_level,
                 "lane": receipt.lane,

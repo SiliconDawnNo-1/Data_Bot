@@ -469,6 +469,6 @@ value_dictionary:
   - { field: "industry_lvl1_code", value: "IND_DIGITAL_01", cn_name: "数码家电", synonyms: ["数码", "家电"], domain_id: "sales" }
   - { field: "industry_lvl1_code", value: "IND_FOOD_02", cn_name: "食品饮料", synonyms: ["食品", "饮料"], domain_id: "sales" }
   - { field: "brand_name", value: "Apple Inc.", cn_name: "苹果", synonyms: ["苹果", "Apple", "apple"], domain_id: "sales" }
-  - { field: "region_code", value: "CN_EAST", cn_name: "华东大区", synonyms: ["华东", "东区", "华北大区"], domain_id: "sales" }
+  - { field: "region_code", value: "CN_EAST", cn_name: "华东大区", synonyms: ["华东", "东区"], domain_id: "sales" }
   - { field: "region_code", value: "CN_SOUTH", cn_name: "华南大区", synonyms: ["华南", "南区"], domain_id: "sales" }
   - { field: "merchant_tier", value: "KA", cn_name: "KA 客户", synonyms: ["KA", "关键客户"], domain_id: "sales" }

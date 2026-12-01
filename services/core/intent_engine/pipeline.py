@@ -6,15 +6,21 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 
-from contracts.intent_dsl_v3 import IntentPipelineResult, Step2IntentSlots
+from contracts.intent_dsl_v3 import (
+    IntentPipelineResult,
+    Step1TemporalCoref,
+    Step2IntentSlots,
+    Step3OntologyGrounding,
+)
 from contracts.security import UserSecurityContext
 
 from .calendar import CalendarResolver
 from .errors import IntentEngineError
 from .llm_client import SlotLlm
 from .ontology_index import OntologyIndex, default_index
+from .semantic import bind_mentions, extract_mentions
 from .step1 import run_step1
-from .step2 import llm_first_extract
+from .step2 import llm_first_extract, rule_extract_slots
 from .step3 import run_step3
 from .step4 import run_step4
 from .step5 import sign_plan
@@ -77,6 +83,8 @@ class IntentEngine:
             self.index.match_metric_mentions(request.query)
             or self.index.match_dimension_mentions(request.query)
         )
+        # 元意图（能查什么）不得被上一轮的具体指标污染成一次指标查询。
+        slots = _drop_inherited_metrics_for_discovery(slots, request.query, self.index)
         slots = _inherit_follow_up_intent(
             slots,
             step1.step1.is_follow_up,
@@ -86,9 +94,31 @@ class IntentEngine:
         )
 
         grounding = run_step3(slots, security=security, index=self.index)
+        grounding = _inherit_locked_domain(grounding, slots, step1.step1, request.previous_result)
         grounding, slots = _apply_scope_answer(grounding, slots, request.clarification_answers or {})
 
-        gate = run_step4(slots, grounding, security=security, index=self.index)
+        allowed = [
+            candidate
+            for candidate in grounding.metric_candidates
+            if candidate.score_breakdown.mls_permission_allowed
+        ]
+        mentions = extract_mentions(request.query, slots, self.index)
+        coverage = bind_mentions(
+            mentions,
+            slots=slots,
+            grounding=grounding,
+            anchors=step1.step1.time_anchors,
+            allowed_candidates=allowed,
+            index=self.index,
+        )
+
+        gate = run_step4(
+            slots,
+            grounding,
+            security=security,
+            index=self.index,
+            coverage_report=coverage,
+        )
         plan = sign_plan(
             query=request.query,
             slots=slots,
@@ -107,7 +137,51 @@ class IntentEngine:
             step3_ontology_grounding=grounding,
             step4_disambiguation_gate=gate,
             step5_canonical_dsl=plan,
+            semantic_mentions=mentions,
+            semantic_bindings=coverage.bindings,
+            coverage_report=coverage,
         )
+
+
+def _drop_inherited_metrics_for_discovery(
+    slots: Step2IntentSlots, query: str, index: OntologyIndex
+) -> Step2IntentSlots:
+    """元意图（能查什么）不得被上一轮的具体指标污染成一次指标查询。"""
+
+    if slots.primary_intent != "GUIDED_DISCOVERY":
+        return slots
+    if rule_extract_slots(query, index=index).raw_metric_mentions:
+        return slots
+    return slots.model_copy(update={"raw_metric_mentions": ()})
+
+
+def _inherit_locked_domain(
+    grounding: Step3OntologyGrounding,
+    slots: Step2IntentSlots,
+    step1: Step1TemporalCoref,
+    previous: IntentPipelineResult | None,
+) -> Step3OntologyGrounding:
+    """同一会话追问继承上一轮已锁定的业务域，但不继承指标/时间。
+
+    只有在本轮没有显式域提示、且上一轮确实 AUTO_LOCK 过某个域时才收窄候选。
+    如果本轮指标只存在于其它域，则保持原候选，避免把问题强行塞回旧域。
+    """
+
+    if previous is None or not (step1.is_follow_up and step1.inheritance_security_verified):
+        return grounding
+    if slots.explicit_domain_hint is not None or slots.domain_intent != "SINGLE_DOMAIN":
+        return grounding
+    locked = previous.step4_disambiguation_gate.locked_domain_id
+    if locked is None:
+        return grounding
+    candidates = tuple(
+        candidate
+        for candidate in grounding.metric_candidates
+        if candidate.domain_id == locked and candidate.score_breakdown.mls_permission_allowed
+    )
+    if not candidates:
+        return grounding
+    return grounding.model_copy(update={"metric_candidates": candidates})
 
 
 def _apply_clarification_answers(

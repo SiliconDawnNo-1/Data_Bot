@@ -184,6 +184,12 @@ class MetricDefinition(_Model):
             return self.not_ready_policy
         return str((self.readiness_check or {}).get("on_not_ready", "FAIL_CLOSED_ALL"))
 
+    @property
+    def required_clearance(self) -> int:
+        """指标密级对应的最小 clearance（L1=1, L2=2, L3=3, L4=4）。"""
+
+        return {"L1": 1, "L2": 2, "L3": 3, "L4": 4}[self.privacy_class]
+
 
 class DimensionDefinition(_Model):
     dim_uri: str
