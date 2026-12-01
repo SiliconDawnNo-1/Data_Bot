@@ -5,7 +5,7 @@ argument-hint: "[issue-number]"
 
 # 目标
 
-从仓库的开放 Issue 中按固定优先级领取**恰好一个**，完成实现、验证与 PR，交给人类 Review。这个命令实现 `docs/engineering/00-delivery-pipeline-v1.md` 的 Stage 3–7。
+从仓库的开放 Issue 中按固定优先级领取**恰好一个**，完成实现、验证与 PR，交给人类 Review。这个命令实现 `docs/engineering/00-delivery-pipeline-v1.md` 的 Stage 3–10。
 
 # 硬约束
 

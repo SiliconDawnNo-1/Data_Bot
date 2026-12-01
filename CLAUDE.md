@@ -71,5 +71,5 @@
 
 ## 工程门禁与交付
 
-- 提交前运行 `bash scripts/gate.sh`（ruff + L1 + L3 + L4，约 15 秒）；PR 必须通过 GitHub required check `gate`。
+- 提交前运行 `bash scripts/gate.sh`：CambriX 在线时自动加跑 L3/L4，离线只跑 ruff + L1；PR 的 required check `gate` 跑离线子集。`stack=off` 时不得把 L3/L4 写成通过。
 - 交付流程（Issue → Agent → PR → 人工合并）见 `docs/engineering/00-delivery-pipeline-v1.md`；Agent 领取 Issue 用 `/pick-issue`。
