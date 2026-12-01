@@ -174,7 +174,7 @@ Data_Bot/
 │       └── bootstrap/                             # 确定性种子数据工厂 (10 陷阱) + 独立非循环 Oracle + Gravitino 纳管脚本
 ├── packages/                                      # [可选 Profile] Node 22 deepseek-harness 极薄 IM/Web 接入壳
 │   └── dsh-gateway/                               # 仅信道接入与卡片渲染，严禁语义决策与跨用户合批
-├── web_console/                                   # [实现期] React/Next.js 引导式工作台 (首页KPI/对话推导链/图表/审批台)
+├── web_console/                                   # [实现期] 零构建 ES Module 引导式工作台 (问数白盒链/诊断/图表/KPI/技能/订阅/治理)
 └── tests/                                         # [实现期] L1 契约属性单测 + L2 300条独立 Oracle + L3 18条红队 + L4 压测 Chaos
 ```
 

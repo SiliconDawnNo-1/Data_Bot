@@ -97,6 +97,10 @@ class KpiCardConfigRecord(_Dto):
 
 class KpiCardSnapshotView(_Dto):
     card_id: str
+    # 看板展示所需的业务标识：卡片标题与主指标；缺省空串兼容无标题的历史快照。
+    title: str = ""
+    metric_uri: str = ""
+    domain_id: str = ""
     certification_level: CertificationLevel
     metric_value: float | None = None  # DATA_NOT_READY 时必须为 None（严禁 0）
     computed_at: str

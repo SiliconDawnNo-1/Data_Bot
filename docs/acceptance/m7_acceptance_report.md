@@ -57,9 +57,17 @@
 ## 4. Web 引导工作台
 
 - 入口：`http://127.0.0.1:8000/console/`（FastAPI 静态挂载，`/` 自动重定向）。
-- 能力：6 步白盒推导链、澄清点选胶囊、技能槽位卡 + 真实 Doris 子计划执行 + 白名单归因、步级纠偏弹窗、ECharts v5 图表、三级数字凭证徽章与降级码。
-- ECharts 已本地 vendored（`web_console/vendor/echarts.min.js`），离线可用。
-- 一键演示：`u_exec_ceo` × “2026年11月三部门净收入对比”。
+- 实现：零构建原生 ES Module（`index.html` + `api.js` + `store.js` + `ui.js` + `app.js`），无打包、无 CDN；ECharts 本地 vendored。
+- 视图：
+  - **智能问数**：6 步白盒推导链、阈值 / 同词异义澄清（答案在同一条提问内续跑）、表格 + ECharts（`dataBinding` + `table_payload` 注入真实行）、三级数字凭证与降级码、取消、结果反馈、步级纠偏；
+  - **运行诊断**：车道、Gate 1–4、引擎、行数、缓存、耗时、`trace_id` 复制；执行账本收口竞态自动重读；
+  - **KPI 看板**：快照值、认证等级、水位、刷新；
+  - **认证技能**：槽位展示、时间窗调整、真实 Doris 子计划执行与逐子计划凭证；
+  - **订阅快照**：运行、查询、7 天回填；
+  - **纠偏治理**：规则列表、提名、门禁、四眼签发、回滚；个人记忆预热。
+- **浏览器冒烟验证**：`uv run --with playwright python scripts/verify_web_console.py --base <url>`，真实引擎 + 系统 Chrome，桌面 1440 / 移动 390，**20/20 通过**，无 console error；截图与 `summary.json` 见 `artifacts/frontend-refactor/verify/`。
+- 一键演示：`u_exec_ceo` × “2026年11月财务口径净收入”（未锁账 → `PARTIAL_NOT_READY`，空值不是 0）。
+- 交互模型、API 映射与 v1 边界见 [`docs/architecture/05-web-console-ux.md`](../architecture/05-web-console-ux.md)。
 
 ## 5. 第 6 个可选服务
 
@@ -84,6 +92,9 @@ docker compose -f docker-compose.cambrix.yml --profile engine up -d --build
 | **P1** | `python -m services` 的 lifespan 路径在 app 创建后才构建服务，扩展路由从未挂载 → 真实运行下 KPI/技能/纠偏 REST 全部 404 | `build_runtime(app=...)` 补挂 `extension_routers`（幂等标记） | `test_runtime_router_mount.py` + 容器实机技能全链路 |
 | P2 | 技能会话二次提交槽位会丢失 `reference_date` | 保留已有 reference date | L3 技能 REST 用例 |
 | P2 | Oracle 分组未显式套用强制过滤条件 | 与编译器同口径过滤 `is_deleted / order_env / approval_status` | L1 数据集 + L2 全量 |
+| **P1** | LLM 槽位抽取把域词 / 时间词误判为过滤字段或客群（“财务口径”“月份”），简单问数偶发假澄清 | `_merge_slots` 只保留本体白名单内的指标 / 维度 / 客群与非时间过滤；时间过滤由 Step 1 锚点承载 | `test_llm_cannot_invent_time_or_unknown_filter_fields` / `test_llm_cannot_invent_segment_or_dimension_terms` |
+| P2 | KPI 看板响应只有快照，没有卡片标题与主指标，业务用户无法识别卡片 | `KpiCardSnapshotView` 增加 `title / metric_uri / domain_id` | L1 契约 + KPI 实栈回归 |
+| P2 | 前端直接把 `chart_spec` 当完整 option 渲染，缺少真实行数据，图表只有坐标轴 | 按 `dataBinding` 将 `table_payload.rows` 注入 ECharts `dataset` | `scripts/verify_web_console.py` 图表 `rows=2` 断言 |
 
 ## 7. 残余风险与 v1 边界（显式记录，不静默）
 

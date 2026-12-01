@@ -409,6 +409,9 @@ class KpiLaunchpad:
         )
         return KpiCardSnapshotView(
             card_id=card_id,
+            title=card.title,
+            metric_uri=card.primary_metric_uri,
+            domain_id=card.domain_id,
             certification_level=receipt.certification_level,
             metric_value=metric_value,
             computed_at=_now_iso(),
@@ -432,6 +435,9 @@ class KpiLaunchpad:
                 views.append(
                     KpiCardSnapshotView(
                         card_id=card.card_id,
+                        title=card.title,
+                        metric_uri=card.primary_metric_uri,
+                        domain_id=card.domain_id,
                         certification_level="EXPLORATORY",  # type: ignore[arg-type]
                         metric_value=None,
                         computed_at="",
@@ -443,6 +449,9 @@ class KpiLaunchpad:
             views.append(
                 KpiCardSnapshotView(
                     card_id=snapshot.card_id,
+                    title=card.title,
+                    metric_uri=card.primary_metric_uri,
+                    domain_id=card.domain_id,
                     certification_level=snapshot.certification_level,  # type: ignore[arg-type]
                     metric_value=snapshot.metric_value,
                     computed_at=snapshot.computed_at,

@@ -145,10 +145,19 @@ uv run python -m services
 # 浏览器打开 http://127.0.0.1:8000/console/
 ```
 
-- 6 步白盒推导链、澄清点选胶囊、技能槽位卡（真实执行 Doris 子计划 + 白名单归因）、
-  步级纠偏弹窗、ECharts v5 图表、三级数字凭证徽章与降级码；
-- ECharts 已本地 vendored（`web_console/vendor/echarts.min.js`），离线可用；
-- “一键演示”自动切换到 `u_exec_ceo` 并跑三部门净收入对比。
+- **零构建**：`web_console/` 为 `index.html + api.js + store.js + ui.js + app.js` 原生 ES Module，无打包、无 CDN；ECharts 已本地 vendored（`web_console/vendor/echarts.min.js`），离线可用。
+- **问数视图**：6 步白盒推导链、澄清胶囊（阈值 / 同词异义，答案在同一条提问内续跑）、表格与 ECharts（按 `dataBinding + table_payload` 绑定真实行）、三级数字凭证、降级码、取消、结果反馈与步级纠偏。
+- **运行诊断（右侧）**：车道、Gate 1–4、引擎、行数、缓存、执行耗时、`trace_id` 复制；执行账本收口竞态会自动重读，不展示“运行中”旧快照。
+- **其余业务视图**：KPI 看板（快照 / 刷新）、认证技能（槽位、时间窗、真实 Doris 子计划执行）、订阅快照（运行 / 查询 / 回填）、纠偏治理（规则 / 提名 / 门禁 / 四眼签发 / 回滚）与个人记忆预热。
+- **浏览器冒烟验证**（真实引擎 + 系统 Chrome）：
+
+```bash
+uv run --with playwright python scripts/verify_web_console.py --base http://127.0.0.1:8000
+```
+
+  覆盖桌面 1440 与移动 390：RLS 回执、部分未就绪空值、图表真实数据、阈值澄清续跑、诊断 / 反馈 / 纠偏弹窗、KPI / 技能 / 订阅 / 治理与无横向滚动；截图与 `summary.json` 写入 `artifacts/frontend-refactor/verify/`。
+- 一键演示：自动切换到 `u_exec_ceo` 并问“2026年11月财务口径净收入”，演示未锁账 `PARTIAL_NOT_READY` 与显式空值。
+- 交互模型、API 映射与 v1 边界详见 [`docs/architecture/05-web-console-ux.md`](docs/architecture/05-web-console-ux.md)。
 
 ### 4. 第 6 个可选服务（engine 容器）
 
