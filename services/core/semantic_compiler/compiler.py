@@ -35,6 +35,13 @@ from contracts.intent_dsl_v3 import (
 )
 from contracts.ontology_and_dag import DimensionDefinition, MetricDefinition, normalize_weights
 from contracts.security import RlsOrgScope, UserSecurityContext
+from contracts.semantic_evidence import (
+    FilterInterpretation,
+    HavingInterpretation,
+    InterpretationContract,
+    OrderLimitInterpretation,
+    TimeWindowInterpretation,
+)
 
 from services.core.verification_harness.gate1 import GateFailure, gate1_check
 from services.core.verification_harness.gate2 import Gate2Expectations, verify_compiled_sql
@@ -132,6 +139,7 @@ class SemanticCompiler:
         if dialect not in ("doris", "mysql", "clickhouse"):
             raise CompileRejected("ERR_UNSUPPORTED_DIALECT", f"不支持的方言 {dialect}")
         gate1_check(inp, self.catalog)
+        self._assert_supported_features(inp)
         scope = _Scope(params=ParamBag(), readiness=self.readiness, catalog=self.catalog, inp=inp)
         plan = inp.plan
 
@@ -174,6 +182,7 @@ class SemanticCompiler:
             metric_spec_hash=self.catalog.combined_spec_hash(metric_uris),
             data_watermark=data_watermark,
             engine_id=self._engine_id(metric_uris),
+            interpretation=self._interpretation(inp),
         )
 
     # ------------------------------------------------------------------
@@ -207,6 +216,8 @@ class SemanticCompiler:
             segment_filters=segment_filters,
             scope_values=_scope_values(inp.security),
             security=inp.security,
+            sort_limit=plan.sort_limit,
+            dim_codes={ref: dim.dim_code for ref, dim in zip(plan.group_by_dim_refs, dims, strict=False)},
         )
         return sql, metric_uris
 
@@ -220,6 +231,8 @@ class SemanticCompiler:
         segment_filters: list[dict],
         scope_values: tuple[str, ...] | None,
         security: UserSecurityContext,
+        sort_limit=None,
+        dim_codes: dict[str, str] | None = None,
     ) -> tuple[str, tuple[str, ...]]:
         cte_names: dict[int, str] = {}
         for binding in bindings:
@@ -236,6 +249,11 @@ class SemanticCompiler:
         ready = [b for b in bindings if b.readiness.is_ready]
 
         if not dims:
+            if sort_limit is not None:
+                raise CompileRejected(
+                    "ERR_UNSUPPORTED_PLAN_FEATURE",
+                    "标量指标不支持 ORDER BY/LIMIT",
+                )
             parts: list[str] = []
             for binding in bindings:
                 idx = binding.index
@@ -287,6 +305,7 @@ class SemanticCompiler:
                 if not binding.readiness.is_ready
             )
             sql = f"SELECT {', '.join(columns)} FROM {cte_names[only.index]} AS t0"
+            sql += self._sort_suffix(scope, sort_limit, dim_codes or {})
             return self._with_ctes(scope, sql), tuple(b.metric.metric_uri for b in bindings)
 
         first = ready[0]
@@ -311,7 +330,25 @@ class SemanticCompiler:
                 expr = ", ".join(f"t{idx}.{key}" for idx in joined)
                 select_cols[item_index] = f"COALESCE({expr}) AS {key}"
         sql = f"SELECT {', '.join(select_cols)} FROM {from_clause}"
+        sql += self._sort_suffix(scope, sort_limit, dim_codes or {})
         return self._with_ctes(scope, sql), tuple(b.metric.metric_uri for b in bindings)
+
+    def _sort_suffix(self, scope: _Scope, sort_limit, dim_codes: dict[str, str]) -> str:
+        if sort_limit is None:
+            return ""
+        parts: list[str] = []
+        for order in sort_limit.order_by:
+            ref = order.get("dim_binding_id")
+            if ref is None or ref not in dim_codes:
+                raise CompileRejected(
+                    "ERR_UNSUPPORTED_PLAN_FEATURE",
+                    f"排序目标 {order!r} 不是已绑定的分组维度",
+                )
+            direction = str(order.get("direction", "ASC")).upper()
+            if direction not in ("ASC", "DESC"):
+                raise CompileRejected("ERR_INVALID_SORT_DIRECTION", direction)
+            parts.append(f"{dim_codes[ref]} {direction}")
+        return f" ORDER BY {', '.join(parts)} LIMIT {scope.params.lit(sort_limit.limit)}"
 
     def _metric_cte(
         self,
@@ -1056,6 +1093,11 @@ class SemanticCompiler:
                 segment_filters=self._segment_filters(inp, sub_plan.segment_refs, domain_id=domain_id),
                 scope_values=_scope_values(inp.security),
                 security=inp.security,
+                sort_limit=sub_plan.sort_limit,
+                dim_codes={
+                    ref: dim.dim_code
+                    for ref, dim in zip(sub_plan.group_by_dim_refs, dims, strict=False)
+                },
             )
             return sql, uris
         raise CompileRejected("ERR_COMPOSITE_SUBPLAN_UNSUPPORTED", "复合任务仅支持指标查询子计划")
@@ -1128,6 +1170,126 @@ class SemanticCompiler:
         cte_sql = ", ".join(f"{name} AS ({body})" for name, body in scope.ctes)
         return f"WITH {cte_sql} {sql}"
 
+    def _assert_supported_features(self, inp: CompileInput) -> None:
+        """DSL 中出现但编译器未实现的字段必须硬失败，禁止静默忽略。"""
+
+        for plan in _iter_leaf_plans(inp.plan):
+            if isinstance(plan, MetricQueryPlan):
+                if plan.sort_limit is not None and not all(
+                    "dim_binding_id" in order for order in plan.sort_limit.order_by
+                ):
+                    raise CompileRejected(
+                        "ERR_UNSUPPORTED_PLAN_FEATURE",
+                        "普通指标计划只支持按分组维度排序；按指标值排序尚未实现",
+                    )
+                if plan.having_predicates:
+                    metric_uris = [inp.metric_uri(ref) for ref in plan.metric_candidate_refs]
+                    if any(not self.catalog.is_dag_metric(uri) for uri in metric_uris):
+                        raise CompileRejected(
+                            "ERR_UNSUPPORTED_PLAN_FEATURE",
+                            "非加权 DAG 指标的 HAVING 尚未实现，禁止静默丢弃",
+                        )
+
+    def _interpretation(self, inp: CompileInput) -> InterpretationContract:
+        metrics: list[str] = []
+        time_windows: list[TimeWindowInterpretation] = []
+        filters: list[FilterInterpretation] = []
+        group_by: list[str] = []
+        segments: list[str] = []
+        having: list[HavingInterpretation] = []
+        order_limit: OrderLimitInterpretation | None = None
+        weights: dict[str, float] = {}
+        defaulted = {anchor.anchor_id: anchor.is_default_applied for anchor in inp.anchors}
+
+        for plan in _iter_leaf_plans(inp.plan):
+            if isinstance(plan, MetricQueryPlan):
+                metrics.extend(plan.locked_metrics)
+                for time in plan.per_metric_time:
+                    time_windows.append(
+                        TimeWindowInterpretation(
+                            anchor_id=time.time_anchor_id,
+                            metric_uri=time.metric_uri,
+                            start_date=time.start_date,
+                            end_date=time.end_date,
+                            grain=time.grain,
+                            comparison=time.comparison_offset,
+                            calendar_type=time.calendar_type,
+                            defaulted=defaulted.get(time.time_anchor_id, False),
+                        )
+                    )
+                for ref in plan.group_by_dim_refs:
+                    group_by.append(inp.dim_uri(ref))
+                for ref in plan.segment_refs:
+                    segments.append(inp.segment_uri(ref))
+                filters.extend(_filter_interpretations(inp, plan.where_predicates))
+                having.extend(
+                    HavingInterpretation(
+                        metric_uri=item.metric_uri,
+                        operator=item.operator,
+                        threshold_value=item.threshold_value,
+                    )
+                    for item in plan.having_predicates
+                )
+                order_limit = _order_limit(plan.sort_limit) or order_limit
+            elif isinstance(plan, WhatIfSimulationPlan):
+                metrics.append(plan.target_metric_uri)
+                for time in plan.per_metric_time:
+                    time_windows.append(
+                        TimeWindowInterpretation(
+                            anchor_id=time.time_anchor_id,
+                            metric_uri=time.metric_uri,
+                            start_date=time.start_date,
+                            end_date=time.end_date,
+                            grain=time.grain,
+                            comparison=time.comparison_offset,
+                            calendar_type=time.calendar_type,
+                            defaulted=defaulted.get(time.time_anchor_id, False),
+                        )
+                    )
+                for ref in plan.group_by_dim_refs:
+                    group_by.append(inp.dim_uri(ref))
+                for ref in plan.segment_refs:
+                    segments.append(inp.segment_uri(ref))
+                filters.extend(_filter_interpretations(inp, plan.where_predicates))
+                having.extend(
+                    HavingInterpretation(
+                        metric_uri=item.metric_uri,
+                        operator=item.operator,
+                        threshold_value=item.threshold_value,
+                    )
+                    for item in plan.having_predicates
+                )
+                order_limit = _order_limit(plan.sort_limit) or order_limit
+                weights = {override.weight_code: override.target_value for override in plan.weight_overrides}
+            elif isinstance(plan, ReconciliationBridgePlan):
+                metrics.extend((plan.left_metric_uri, plan.right_metric_uri))
+                for time in plan.per_metric_time:
+                    time_windows.append(
+                        TimeWindowInterpretation(
+                            anchor_id=time.time_anchor_id,
+                            metric_uri=time.metric_uri,
+                            start_date=time.start_date,
+                            end_date=time.end_date,
+                            grain=time.grain,
+                            comparison=time.comparison_offset,
+                            calendar_type=time.calendar_type,
+                            defaulted=defaulted.get(time.time_anchor_id, False),
+                        )
+                    )
+                filters.extend(_filter_interpretations(inp, plan.where_predicates))
+
+        return InterpretationContract(
+            metrics=tuple(dict.fromkeys(metrics)),
+            time_windows=tuple(time_windows),
+            filters=tuple(filters),
+            group_by=tuple(dict.fromkeys(group_by)),
+            segments=tuple(dict.fromkeys(segments)),
+            having=tuple(having),
+            order_limit=order_limit,
+            weights=weights,
+            rls_scope_hash=inp.security.rls_scope_hash,
+        )
+
     def _engine_id(self, metric_uris: tuple[str, ...]) -> str:
         for uri in metric_uris:
             if self.catalog.is_dag_metric(uri):
@@ -1139,6 +1301,69 @@ class SemanticCompiler:
 # --------------------------------------------------------------------------
 # 纯函数工具
 # --------------------------------------------------------------------------
+
+
+def _iter_leaf_plans(plan):
+    if isinstance(plan, CompositeSubtaskPlan):
+        return list(plan.sub_plans)
+    return [plan]
+
+
+def _predicate_refs(node) -> list[str]:
+    if node is None:
+        return []
+    refs: list[str] = []
+    for child in getattr(node, "children", ()) or ():
+        refs.extend(_predicate_refs(child))
+    if getattr(node, "child", None) is not None:
+        refs.extend(_predicate_refs(node.child))
+    if getattr(node, "event_predicate", None) is not None:
+        refs.extend(_predicate_refs(node.event_predicate))
+    if hasattr(node, "filter_binding_id"):
+        refs.append(node.filter_binding_id)
+    return refs
+
+
+def _as_tuple(value) -> tuple:
+    if value is None:
+        return ()
+    if isinstance(value, (tuple, list)):
+        return tuple(value)
+    return (value,)
+
+
+def _filter_interpretations(inp: CompileInput, predicates) -> list[FilterInterpretation]:
+    filters: list[FilterInterpretation] = []
+    for ref in _predicate_refs(predicates):
+        bound = inp.filter_binding(ref)
+        filters.append(
+            FilterInterpretation(
+                filter_binding_id=ref,
+                dim_uri=bound.dim_uri,
+                operator=bound.operator,
+                values=_as_tuple(bound.verified_values),
+            )
+        )
+    return filters
+
+
+def _order_limit(sort_limit) -> OrderLimitInterpretation | None:
+    if sort_limit is None or not sort_limit.order_by:
+        return None
+    first = sort_limit.order_by[0]
+    target = next(
+        (
+            str(first[key])
+            for key in ("metric_candidate_ref", "field", "dim_binding_id")
+            if key in first
+        ),
+        "unknown",
+    )
+    return OrderLimitInterpretation(
+        target=target,
+        direction=str(first.get("direction", "ASC")),
+        limit=sort_limit.limit,
+    )
 
 
 def _scope_values(security: UserSecurityContext) -> tuple[str, ...] | None:

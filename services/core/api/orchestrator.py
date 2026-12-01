@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -75,7 +76,7 @@ from services.core.semantic_compiler import (
     default_catalog,
 )
 from services.core.spi.registry import ExtensionRegistry
-from services.core.verification_harness import GateFailure
+from services.core.verification_harness import GateFailure, verify_semantics
 
 from .errors import ApiError
 
@@ -182,6 +183,7 @@ class QueryOrchestrator:
         catalog: SemanticCatalog | None = None,
         flags: FeatureFlags | None = None,
         config: Guardrails | None = None,
+        progress_interval_s: float = 1.0,
     ) -> None:
         self._intent = intent_engine
         self._gateway = gateway
@@ -195,6 +197,7 @@ class QueryOrchestrator:
         self._catalog = catalog or default_catalog()
         self._flags = flags or feature_flags()
         self._config = config or guardrails()
+        self._progress_interval_s = max(0.01, float(progress_interval_s))
 
     # ------------------------------------------------------------------
     # 生命周期准备（HTTP 状态仍可映射 429/503）
@@ -242,6 +245,13 @@ class QueryOrchestrator:
 
         cancel_token, cancel_event = self._cancel.register(
             tenant_id=ctx.security.tenant_id, trace_id=ctx.trace_id
+        )
+        _logger.info(
+            "query.begin trace_id=%s tenant=%s user=%s session=%s",
+            ctx.trace_id,
+            ctx.security.tenant_id,
+            ctx.security.user_id,
+            ctx.session_id,
         )
         return QueryRun(
             context=ctx,
@@ -298,6 +308,7 @@ class QueryOrchestrator:
         step4_state: str | None = None
         gate1: bool | None = None
         gate2: bool | None = None
+        gate3: bool | None = None
         gate4: bool | None = None
         extra_degradations: list[str] = []
         final_receipt: VerifiableDataReceipt | None = None
@@ -342,6 +353,13 @@ class QueryOrchestrator:
             gate = pipeline.step4_disambiguation_gate
             step4_state = gate.gate_decision
             understand_ms = int((time.perf_counter() - begin) * 1000)
+            _logger.info(
+                "query.intent trace_id=%s intent=%s gate=%s elapsed_ms=%d",
+                trace_id,
+                pipeline.step2_intent_slots.primary_intent,
+                gate.gate_decision,
+                understand_ms,
+            )
             await self._save_blackboard(ctx, pipeline)
             yield _trace_step(
                 trace_id=trace_id,
@@ -406,8 +424,32 @@ class QueryOrchestrator:
             try:
                 bundle = self._compiler.compile(CompileInput.from_pipeline(pipeline))
                 gate1 = gate2 = True
+                semantic_report = verify_semantics(
+                    pipeline.coverage_report, bundle.interpretation
+                )
+                gate3 = semantic_report.ok
+                if not semantic_report.ok:
+                    first = semantic_report.violations[0]
+                    yield _error_frame(
+                        trace_id,
+                        ApiError(
+                            "ERR_GATE3_SEMANTIC_MISMATCH",
+                            f"{first.code}: {first.message}",
+                            http_status=400,
+                            details={
+                                "gate": "Gate3",
+                                "violations": [
+                                    violation.model_dump(mode="json")
+                                    for violation in semantic_report.violations
+                                ],
+                            },
+                        ),
+                    )
+                    fsm_state = "FAILED"
+                    yield DoneFrame(trace_id=trace_id, fsm_final_state=fsm_state)
+                    return
             except (CompileRejected, GateFailure) as exc:
-                gate1 = gate2 = False
+                gate1 = gate2 = gate3 = False
                 yield _error_frame(
                     trace_id,
                     ApiError(
@@ -438,6 +480,13 @@ class QueryOrchestrator:
                 },
                 editable=True,
             )
+            _logger.info(
+                "query.compile trace_id=%s plan=%s dialect=%s elapsed_ms=%d",
+                trace_id,
+                bundle.plan_type,
+                bundle.dialect,
+                int((time.perf_counter() - compile_started) * 1000),
+            )
 
             # 4) 取消已到达：不发起物理查询
             if run.cancel_event.is_set():
@@ -451,13 +500,39 @@ class QueryOrchestrator:
 
             # 5) QCRG 执行（缓存 / SingleFlight / 四级 CBO / 物理取消 / Gate 4 / 凭证）
             exec_started = time.perf_counter()
-            try:
-                result = await self._gateway.execute(
+            yield _trace_step(
+                trace_id=trace_id,
+                step_code="VERIFY",
+                status="RUNNING",
+                duration_ms=0,
+                plain_summary="正在执行查询…",
+                technical_payload={"stage": "EXECUTING"},
+            )
+            exec_task = asyncio.create_task(
+                self._gateway.execute(
                     bundle,
                     security=ctx.security,
                     trace_id=trace_id,
                     cancel_event=run.cancel_event,
                 )
+            )
+            try:
+                while True:
+                    done, _ = await asyncio.wait(
+                        {exec_task}, timeout=self._progress_interval_s
+                    )
+                    if done:
+                        break
+                    elapsed_ms = int((time.perf_counter() - exec_started) * 1000)
+                    yield _trace_step(
+                        trace_id=trace_id,
+                        step_code="VERIFY",
+                        status="RUNNING",
+                        duration_ms=elapsed_ms,
+                        plain_summary=f"正在执行查询… {elapsed_ms / 1000:.1f}s",
+                        technical_payload={"stage": "EXECUTING", "elapsed_ms": elapsed_ms},
+                    )
+                result = await exec_task
             except SingleFlightCancelled:
                 # 消费者取消（同 key 其它消费者仍在等待时，共享执行由引用计数决定是否 KILL）
                 yield _error_frame(
@@ -481,10 +556,24 @@ class QueryOrchestrator:
                 fsm_state = "FAILED"
                 yield DoneFrame(trace_id=trace_id, fsm_final_state=fsm_state)
                 return
+            finally:
+                if not exec_task.done():
+                    run.cancel_event.set()
+                    exec_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await exec_task
             receipt = result.receipt
             gate4 = receipt.gate4.passed if receipt.gate4 is not None else None
             fsm_state = self._receipt_final_state(receipt)
             final_receipt = receipt
+            _logger.info(
+                "query.execute trace_id=%s lane=%s status=%s latency_ms=%d rows=%d",
+                trace_id,
+                receipt.lane,
+                receipt.status,
+                receipt.latency_ms,
+                receipt.row_count,
+            )
 
             # FSM 层 Redis 组件（并发槽 / 黑板书）降级：与网关缓存降级共用同一降级码
             redis_degradation = self._config.degradation_code("REDIS_UNAVAILABLE")
@@ -528,6 +617,7 @@ class QueryOrchestrator:
                 final_receipt = receipt
 
             verify_payload: dict[str, Any] = {
+                "gate3_semantic_pass": gate3,
                 "gate4_passed": gate4,
                 "certification": receipt.certification_level,
                 "lane": receipt.lane,
@@ -716,6 +806,13 @@ class QueryOrchestrator:
             # 账本契约校验失败：记录但不阻断收口（凭证帧已交付）
             _logger.exception("Execution finish record invalid", extra={"trace_id": ctx.trace_id})
         else:
+            _logger.info(
+                "query.finish trace_id=%s state=%s elapsed_ms=%d degradations=%s",
+                ctx.trace_id,
+                fsm_state,
+                int((time.perf_counter() - started) * 1000),
+                list(degradations),
+            )
             try:
                 await self._store.finish(finish)
             except Exception:  # noqa: BLE001 - 账本故障不得覆盖已发出的数据帧

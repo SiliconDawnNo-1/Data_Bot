@@ -39,7 +39,7 @@
 - **公共请求头**：`Authorization: Bearer <IAM_JWT>`（服务端查 `sys_user_context` 组装不可篡改上下文）、`X-Tenant-Id`、`X-Request-Id`、写接口必传 `Idempotency-Key`（24h 幂等）。
 - **核心接口分组**（详细 Request/Response Schema 见 `ADR-0003` 第 10.2 节）：
   1. **引导工作台**：`GET /api/v1/workbench/bootstrap`（P95 `<120ms` 聚合个人 KPI 卡片、可用认证 Skill、推荐问法与未读洞察数）。
-  2. **对话问数、取消与反馈**：`POST /api/v1/chat/queries`（9 类封闭 SSE 帧：`trace_step` / `clarification_card` / `skill_slot_card` / `table_payload` / `chart_spec` / `attribution_card` / `data_receipt` / `done` / `error`）、`POST /api/v1/executions/{trace_id}/cancel`（1s 内物理 `KILL QUERY`）、`POST /api/v1/executions/{trace_id}/feedback`（写 `ux_query_feedback` 闭环 Watchdog）。
+  2. **对话问数、取消、反馈与诊断**：`POST /api/v1/chat/queries`（9 类封闭 SSE 帧：`trace_step` / `clarification_card` / `skill_slot_card` / `table_payload` / `chart_spec` / `attribution_card` / `data_receipt` / `done` / `error`；物理执行期间以 `VERIFY RUNNING` 心跳持续上报耗时）、`GET /api/v1/executions/{trace_id}`（只读诊断：状态/车道/Gate/降级码/凭证，仅 trace 属主可见）、`POST /api/v1/executions/{trace_id}/cancel`（1s 内物理 `KILL QUERY`）、`POST /api/v1/executions/{trace_id}/feedback`（写 `ux_query_feedback` 闭环 Watchdog）。
   3. **认证技能**：`GET /api/v1/skills`、`POST /api/v1/skills/{skill_id}/sessions`、`POST /api/v1/skills/sessions/{skill_session_id}/slots`。
   4. **一键 KPI 卡片与每日定时同步表**：`GET/POST/DELETE /api/v1/kpi-cards`、`POST /api/v1/subscriptions/kpi`、`GET /api/v1/subscriptions/kpi/{sub_id}/snapshots`（读取期强校验 `rls_scope_hash`）、`POST /api/v1/subscriptions/kpi/{sub_id}/backfill`（上限 30 天）。
   5. **步级纠偏、记忆管理与四眼审批**：`POST /api/v1/executions/{trace_id}/corrections`（安全越界返 `403 ERR_CORRECTION_SAFETY_VIOLATION`）、`/api/v1/memory/personal`、`/api/v1/corrections/{id}/nominate`、`/api/v1/governance/approvals/{id}/{review|run-gates|signoff|rollback}`。

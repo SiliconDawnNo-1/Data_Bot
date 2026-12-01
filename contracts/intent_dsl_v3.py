@@ -15,6 +15,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from contracts.security import DomainId, UserSecurityContext
+from contracts.semantic_evidence import (
+    CoverageReport,
+    SemanticBinding,
+    SemanticMention,
+)
 
 # --------------------------------------------------------------------------
 # 标量枚举
@@ -524,6 +529,20 @@ class IntentPipelineResult(_Model):
     step3_ontology_grounding: Step3OntologyGrounding
     step4_disambiguation_gate: Step4DisambiguationGate
     step5_canonical_dsl: CanonicalQueryPlan | None = None
+    semantic_mentions: tuple[SemanticMention, ...] = ()
+    semantic_bindings: tuple[SemanticBinding, ...] = ()
+    coverage_report: CoverageReport | None = None
+
+    @model_validator(mode="after")
+    def _no_autolock_with_incomplete_coverage(self) -> IntentPipelineResult:
+        # 覆盖门是架构不变量：只要还有未绑定/不支持的语义元素，就不能 AUTO_LOCK。
+        if (
+            self.step4_disambiguation_gate.gate_decision == "AUTO_LOCKED"
+            and self.coverage_report is not None
+            and not self.coverage_report.complete
+        ):
+            raise ValueError("coverage_report 未完成时不得 AUTO_LOCKED")
+        return self
 
     @model_validator(mode="after")
     def _gate_couples_to_step5(self) -> IntentPipelineResult:

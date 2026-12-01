@@ -21,6 +21,10 @@
 
 所有镜像均为**精确补丁版本**，禁止使用 `latest` 或浮动主版本；`verify-stack.sh` 会断言镜像与运行时主版本。
 
+完整宿主访问矩阵、客户端命令、表/键空间索引与安全纪律见
+[`docs/database/README.md`](../../docs/database/README.md)。本机可运行
+`./scripts/access-info.sh` 查看当前端口与凭据变量（默认隐藏密码，`--show-secrets` 才显示）。
+
 已初始化的内容：
 
 - PostgreSQL：`data_agent_meta` 下 **35 张表**（`01_ddl` 19 表 + `02_ddl` 13 表 + 默认分区），启用 `vector` / `pg_trgm`；独立 `gravitino` 库含 Gravitino 1.3.1 的 **39 张** entity store 表（schema 1.3.0）。

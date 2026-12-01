@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from contracts.intent_dsl_v3 import (
     BoundDimension,
     BoundFilter,
@@ -23,7 +25,7 @@ from contracts.security import UserSecurityContext
 from services.core.config import guardrails
 
 from .errors import IntentEngineError
-from .ontology_index import OntologyIndex
+from .ontology_index import OntologyIndex, ValueMention
 
 _COUPON_REDEMPTION_DIM = "dim://sales/anniversary_coupon_redemption"
 _COUPON_TYPE_DIM = "dim://sales/coupon_type"
@@ -56,11 +58,13 @@ def run_step3(
             domain_id = index.dag.domain_id
             negative_evidence: tuple[str, ...] = ()
             spec_hash = index.catalog.metric_spec_hash(metric_uri)
+            required_clearance = 1
         else:
             metric = index.catalog.metric(metric_uri)
             domain_id = metric.domain_id  # type: ignore[assignment]
             negative_evidence = metric.negative_evidence
             spec_hash = index.catalog.metric_spec_hash(metric_uri)
+            required_clearance = metric.required_clearance
 
         w1 = disambiguation.w1_dept_match if domain_id == security.primary_domain_id else 0.0
         w2 = disambiguation.w2_explicit_domain if slots.explicit_domain_hint == domain_id else 0.0
@@ -83,7 +87,10 @@ def run_step3(
                     w1_dept_match=w1,
                     w2_explicit_hint=w2,
                     w3_dim_cooccurrence=w3,
-                    mls_permission_allowed=domain_id in allowed_domains,
+                    mls_permission_allowed=(
+                        domain_id in allowed_domains
+                        and security.sensitivity_clearance >= required_clearance
+                    ),
                 ),
                 negative_evidence=negative_evidence,
             )
@@ -129,18 +136,32 @@ def run_step3(
             )
 
     bound_filters: list[BoundFilter] = []
+    grouped_values: dict[str, list[ValueMention]] = {}
     for value in value_matches:
         dim_uri = index.dim_uri_for_field(value.entry.field)
         if dim_uri is None:
             continue
+        grouped_values.setdefault(dim_uri, []).append(value)
+    for dim_uri, matches in grouped_values.items():
+        # 同一维度的多个值是一个集合，不是多个并列的 EQ；否则 CN_EAST AND CN_SOUTH
+        # 必然返回空集。“和/或/、”在业务上都按集合语义处理，否定过滤由覆盖门拒答。
+        values = tuple(dict.fromkeys(match.entry.value for match in matches))
+        operator: Literal["EQ", "IN"] = "IN" if len(values) > 1 else "EQ"
+        verified = values if len(values) > 1 else values[0]
+        source: Literal["EXACT_DICT_MATCH", "SYNONYM_MAPPING"] = (
+            "EXACT_DICT_MATCH"
+            if all(match.phrase == match.entry.value for match in matches)
+            else "SYNONYM_MAPPING"
+        )
+        value_type: Literal["string", "string[]"] = "string[]" if len(values) > 1 else "string"
         bound_filters.append(
             BoundFilter(
                 filter_binding_id=f"fb_{len(bound_filters) + 1}",
                 dim_uri=dim_uri,
-                operator="EQ",
-                verified_values=value.entry.value,
-                value_type="string",
-                value_link_source="EXACT_DICT_MATCH" if value.phrase == value.entry.value else "SYNONYM_MAPPING",
+                operator=operator,
+                verified_values=verified,
+                value_type=value_type,
+                value_link_source=source,
             )
         )
     for raw_filter in slots.raw_filter_mentions:

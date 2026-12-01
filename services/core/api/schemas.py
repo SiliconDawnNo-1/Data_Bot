@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -85,6 +85,30 @@ class CancelResponse(BaseModel):
 
     trace_id: str
     cancellation_requested: bool
+
+
+class ExecutionDetailResponse(BaseModel):
+    """只读执行诊断视图（按 trace 属主隔离，供工作台/支持排障）。"""
+
+    model_config = _Base
+
+    trace_id: str
+    tenant_id: str
+    user_id: str
+    fsm_final_state: str
+    created_at: datetime
+    raw_user_query: str | None = None
+    execution_latency_ms: int | None = None
+    routed_lane: str | None = None
+    step4_disambiguation_state: str | None = None
+    gate1_dsl_schema_pass: bool | None = None
+    gate2_static_algebra_pass: bool | None = None
+    gate3_backtrans_score: float | None = None
+    gate4_sanity_guard_pass: bool | None = None
+    degradations: tuple[str, ...] = ()
+    lineage_receipt: dict[str, Any] | None = None
+    heartbeat_at: datetime | None = None
+    finished_at: datetime | None = None
 
 
 class FeedbackAcceptedResponse(BaseModel):

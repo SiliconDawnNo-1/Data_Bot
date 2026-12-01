@@ -80,6 +80,12 @@ def _check_metrics(catalog, metric_uris, per_metric_time, security) -> None:
             if metric is None
             else catalog.physical_table(metric_uri)
         )
+        if metric is not None and security.sensitivity_clearance < metric.required_clearance:
+            raise GateFailure(
+                "ERR_METRIC_CLEARANCE_DENIED",
+                f"{metric_uri} 需要 clearance>={metric.required_clearance}，"
+                f"当前账号为 {security.sensitivity_clearance}",
+            )
         if table is not None and _scoped(security):
             binding = catalog.rls_binding(table)
             if binding.kind == "NONE":

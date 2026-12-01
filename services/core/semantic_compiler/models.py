@@ -21,6 +21,7 @@ from contracts.intent_dsl_v3 import (
     TimeAnchor,
 )
 from contracts.security import UserSecurityContext, compute_safe_result_key
+from contracts.semantic_evidence import InterpretationContract
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -137,6 +138,7 @@ class CompiledBundle(_Model):
     metric_spec_hash: str
     data_watermark: str
     engine_id: str
+    interpretation: InterpretationContract | None = None
 
     def safe_result_key(self, *, tenant_id: str, sensitivity_clearance: int) -> str:
         """M3 缓存 / SingleFlight / 卡片 / 快照共用的三键合一复合键。

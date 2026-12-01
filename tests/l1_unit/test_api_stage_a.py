@@ -97,7 +97,7 @@ def _flags_with_viz(enabled: bool):
     return flags.model_copy(update={"extensions": {**flags.extensions, "ext_viz_trace": viz}})
 
 
-def _build(flags=None, gateway=None, viz=None, slots=None):
+def _build(flags=None, gateway=None, viz=None, slots=None, progress_interval_s: float = 1.0):
     flags = flags or feature_flags()
     registry = ExtensionRegistry(flags)
     registry.register("ext_viz_trace", viz or VizTraceCompiler())
@@ -117,6 +117,7 @@ def _build(flags=None, gateway=None, viz=None, slots=None):
         compiler=SemanticCompiler(),
         catalog=default_catalog(),
         flags=flags,
+        progress_interval_s=progress_interval_s,
     )
     services = ApiServices(
         authenticator=Authenticator(
@@ -474,7 +475,7 @@ def test_plugin_cannot_override_core_verification_fields() -> None:
         verify = next(
             data
             for event, data in frames
-            if event == "trace_step" and data["step_code"] == "VERIFY"
+            if event == "trace_step" and data["step_code"] == "VERIFY" and data["status"] == "DONE"
         )
         assert verify["technical_payload"]["certification"] == "CERTIFIED"
         assert verify["technical_payload"]["row_count"] == 1
@@ -577,5 +578,73 @@ def test_l3_async_offer_is_carried_as_clarification_card() -> None:
         assert frames[-1][1]["fsm_final_state"] == "L3_ASYNC_OFFERED"
         status = await store.get_status("trace-l3-offer", tenant_id="default")
         assert status is not None and status.fsm_final_state == "L3_ASYNC_OFFERED"
+
+    asyncio.run(_run_app(app, scenario))
+
+
+class SlowGateway(FakeGateway):
+    """慢执行替身：用于验证 VERIFY RUNNING 心跳帧与前端可取消窗口。"""
+
+    async def execute(self, bundle, *, security, trace_id, timeout_ms=None, cancel_event=None):
+        await asyncio.sleep(0.05)
+        return await super().execute(
+            bundle,
+            security=security,
+            trace_id=trace_id,
+            timeout_ms=timeout_ms,
+            cancel_event=cancel_event,
+        )
+
+
+def test_stream_emits_verify_running_heartbeat_while_executing() -> None:
+    app, _, _, _ = _build(gateway=SlowGateway(), progress_interval_s=0.01)
+
+    async def scenario(client):
+        response = await _chat(client, query=AUTO_LOCKED_QUERY, trace_id="trace-progress-001")
+        frames = _parse_sse(response.text)
+        running = [
+            data
+            for event, data in frames
+            if event == "trace_step"
+            and data["step_code"] == "VERIFY"
+            and data["status"] == "RUNNING"
+        ]
+        assert len(running) >= 2
+        assert running[0]["technical_payload"]["stage"] == "EXECUTING"
+        assert frames[-1][1]["fsm_final_state"] == "DELIVERED_CERTIFIED"
+
+    asyncio.run(_run_app(app, scenario))
+
+
+def test_execution_detail_endpoint_returns_ledger_projection_and_owner_only() -> None:
+    app, _, _, _ = _build()
+
+    async def scenario(client):
+        await _chat(client, query=AUTO_LOCKED_QUERY, trace_id="trace-detail-001")
+        response = await client.get(
+            "/api/v1/executions/trace-detail-001",
+            headers=_headers("u_sales_east", "trace-detail-001"),
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["fsm_final_state"] == "DELIVERED_CERTIFIED"
+        assert body["routed_lane"] == "L1_FAST_OLAP"
+        assert body["execution_latency_ms"] is not None
+        assert body["gate1_dsl_schema_pass"] is True
+        assert body["gate2_static_algebra_pass"] is True
+        assert body["lineage_receipt"]["certification_level"] == "CERTIFIED"
+
+        denied = await client.get(
+            "/api/v1/executions/trace-detail-001",
+            headers=_headers("u_sales_south", "trace-detail-002"),
+        )
+        assert denied.status_code == 404
+        assert denied.json()["error_code"] == "ERR_TRACE_NOT_FOUND"
+
+        missing = await client.get(
+            "/api/v1/executions/trace-does-not-exist",
+            headers=_headers("u_sales_east", "trace-detail-003"),
+        )
+        assert missing.status_code == 404
 
     asyncio.run(_run_app(app, scenario))

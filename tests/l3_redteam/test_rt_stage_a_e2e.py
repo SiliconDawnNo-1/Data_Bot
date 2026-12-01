@@ -406,7 +406,7 @@ async def test_rt12_cache_key_separates_clearance_and_hits_same_user(e2e) -> Non
         return _first(frames, "trace_step", step_code="RECEIPT")["technical_payload"]["safe_result_key"]
 
     def cached(frames: list[tuple[str, dict]]) -> bool:
-        return bool(_first(frames, "trace_step", step_code="VERIFY")["technical_payload"]["cached"])
+        return bool(_first(frames, "trace_step", step_code="VERIFY", status="DONE")["technical_payload"]["cached"])
 
     ceo_first = await _chat(
         e2e, user="u_exec_ceo", query="2026年10月财务净收入", trace_id="rt12-ceo-0001"

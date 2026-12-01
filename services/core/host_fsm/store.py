@@ -75,6 +75,18 @@ class ExecutionStatusRow:
     user_id: str
     fsm_final_state: str
     created_at: datetime
+    raw_user_query: str | None = None
+    execution_latency_ms: int | None = None
+    routed_lane: str | None = None
+    step4_disambiguation_state: str | None = None
+    gate1_dsl_schema_pass: bool | None = None
+    gate2_static_algebra_pass: bool | None = None
+    gate3_backtrans_score: float | None = None
+    gate4_sanity_guard_pass: bool | None = None
+    degradations: tuple[str, ...] = ()
+    lineage_receipt: dict[str, Any] | None = None
+    heartbeat_at: datetime | None = None
+    finished_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -107,6 +119,8 @@ class InMemoryExecutionStore:
             user_id=record.user_id,
             fsm_final_state="RUNNING",
             created_at=created_at,
+            raw_user_query=record.raw_user_query,
+            heartbeat_at=created_at,
         )
         self._created[record.trace_id] = created_at
         return created_at
@@ -126,6 +140,17 @@ class InMemoryExecutionStore:
             user_id=start.user_id,
             fsm_final_state=record.fsm_final_state,
             created_at=status.created_at,
+            raw_user_query=start.raw_user_query,
+            execution_latency_ms=record.latency_ms,
+            routed_lane=record.routed_lane,
+            step4_disambiguation_state=record.step4_disambiguation_state,
+            gate1_dsl_schema_pass=record.gate1_dsl_schema_pass,
+            gate2_static_algebra_pass=record.gate2_static_algebra_pass,
+            gate4_sanity_guard_pass=record.gate4_sanity_guard_pass,
+            degradations=tuple(record.degradations),
+            lineage_receipt=record.lineage_receipt_json,
+            heartbeat_at=datetime.now(UTC),
+            finished_at=datetime.now(UTC),
             metadata={"latency_ms": record.latency_ms},
         )
 
@@ -143,6 +168,9 @@ class InMemoryExecutionStore:
             user_id=start.user_id,
             fsm_final_state="CANCELLED",
             created_at=status.created_at,
+            raw_user_query=start.raw_user_query,
+            heartbeat_at=datetime.now(UTC),
+            finished_at=datetime.now(UTC),
         )
 
     async def get_status(self, trace_id: str, *, tenant_id: str | None = None) -> ExecutionStatusRow | None:
@@ -198,7 +226,11 @@ WHERE trace_id = $1 AND tenant_id = $2 AND created_at = $3 AND fsm_final_state =
 """
 
 _STATUS_SQL = """
-SELECT trace_id, tenant_id, user_id, fsm_final_state, created_at
+SELECT trace_id, tenant_id, user_id, fsm_final_state, created_at, raw_user_query,
+       execution_latency_ms, routed_lane, step4_disambiguation_state,
+       gate1_dsl_schema_pass, gate2_static_algebra_pass, gate3_backtrans_score,
+       gate4_sanity_guard_pass, degradations_json, lineage_receipt_json,
+       heartbeat_at, finished_at
 FROM data_agent_meta.harness_query_execution
 WHERE trace_id = $1 AND ($2::text IS NULL OR tenant_id = $2)
 ORDER BY created_at DESC
@@ -208,6 +240,19 @@ LIMIT 1
 
 def _json_or_none(value: dict[str, Any] | None) -> str | None:
     return None if value is None else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_value(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return None
 
 
 class PgExecutionStore:
@@ -262,12 +307,30 @@ class PgExecutionStore:
         row = await self._pool.fetchrow(_STATUS_SQL, trace_id, tenant_id)
         if row is None:
             return None
+        degradations = _json_value(row["degradations_json"]) or []
+        lineage = _json_value(row["lineage_receipt_json"])
         return ExecutionStatusRow(
             trace_id=row["trace_id"],
             tenant_id=row["tenant_id"],
             user_id=row["user_id"],
             fsm_final_state=row["fsm_final_state"],
             created_at=row["created_at"],
+            raw_user_query=row["raw_user_query"],
+            execution_latency_ms=row["execution_latency_ms"],
+            routed_lane=row["routed_lane"],
+            step4_disambiguation_state=row["step4_disambiguation_state"],
+            gate1_dsl_schema_pass=row["gate1_dsl_schema_pass"],
+            gate2_static_algebra_pass=row["gate2_static_algebra_pass"],
+            gate3_backtrans_score=(
+                float(row["gate3_backtrans_score"])
+                if row["gate3_backtrans_score"] is not None
+                else None
+            ),
+            gate4_sanity_guard_pass=row["gate4_sanity_guard_pass"],
+            degradations=tuple(str(item) for item in degradations),
+            lineage_receipt=lineage if isinstance(lineage, dict) else None,
+            heartbeat_at=row["heartbeat_at"],
+            finished_at=row["finished_at"],
         )
 
 

@@ -41,6 +41,8 @@
 | **10** | [`schemas/testing/redteam_and_boundary_acceptance_spec.yaml`](schemas/testing/redteam_and_boundary_acceptance_spec.yaml) | **CI 硬门禁对抗与验收规范**：统一 `RT-01`~`RT-18` 18 条 CI 必绿用例、10 类合成数据陷阱、4 类标准测试身份与 L1–L4 性能/Chaos 基线。 |
 | **11** | [`docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md`](docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md)<br>[`docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md`](docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md)<br>[`docs/adr/ADR-0004-component-baseline-upgrade-2026-12.md`](docs/adr/ADR-0004-component-baseline-upgrade-2026-12.md) | **已审批合入的架构决策记录（Accepted & Merged）**：完整保留 Multi-Agent 深度架构评审证据链、引导体验/治理/SPI 详细协议与 OrbStack 本地拓扑规范；ADR-0004 记录 2026-12 组件基线升级（PG 18 / Redis 8 / MySQL 8.4 / Doris 4.1 / Gravitino 1.3 / Python 3.13）与回滚机制。 |
 | **12** | [`deploy/orbstack/`](deploy/orbstack/README.md) | **v1 本地端到端组件栈 CambriX（可运行真源）**：PG 18 + pgvector 0.8.7 / Redis 8.12 / MySQL 8.4 LTS / Doris 4.1.5 / Gravitino 1.3.1 的 Compose、初始化脚本、Gravitino bootstrap 与 25 项基线健康检查（启用 `--profile engine` 时 28 项）。版本矩阵与升级回滚见 [`COMPATIBILITY.md`](deploy/orbstack/COMPATIBILITY.md)。 |
+| **13** | [`docs/engineering/00-delivery-pipeline-v1.md`](docs/engineering/00-delivery-pipeline-v1.md) | **工程交付流程 v1（Issue → Agent → PR → 人工合并）**：Issue 契约、优先级与 WIP、CI 门禁矩阵、PR 风险模板、`/pick-issue` 与失败模式。 |
+| **14** | [`docs/research/04-agentic-sdlc-and-software-factory.md`](docs/research/04-agentic-sdlc-and-software-factory.md) | **Agentic SDLC 与软件工厂调研**：Claude Code 的确定性/非确定性指令与验证闭环、Warp 七层栈与 triage/spec/verify/merge-risk 流水线、工程判断与落地边界。 |
 
 ---
 
@@ -52,6 +54,10 @@ cd deploy/orbstack
 ```
 
 组件范围、资源上限、OrbStack 适配细节（Doris `vm.max_map_count` / swap 检查 / 内存压缩，Gravitino PG 后端建表）见 [`deploy/orbstack/README.md`](deploy/orbstack/README.md)。
+
+数据库/缓存/元数据的**宿主地址、端口、库名、账号与客户端命令**统一见
+[`docs/database/README.md`](docs/database/README.md)；本机随时运行
+`deploy/orbstack/scripts/access-info.sh` 查看当前端口与凭据变量（默认隐藏密码）。
 
 ### 启动 `databot-engine`（C1 零信任网关 + Host FSM + SSE）
 
@@ -72,7 +78,15 @@ curl -N -X POST http://127.0.0.1:8000/api/v1/chat/queries \
   -d '{"query":"2026年10月销售净收入","session_id":"demo-session-001","reference_date":"2026-11-15"}'
 ```
 
-其余端点：`GET /api/v1/workbench/bootstrap`、`POST /api/v1/executions/{trace_id}/cancel`、`POST /api/v1/executions/{trace_id}/feedback`；
+其余端点：`GET /api/v1/workbench/bootstrap`、`GET /api/v1/executions/{trace_id}`（只读诊断：状态/车道/Gate/降级码/凭证）、`POST /api/v1/executions/{trace_id}/cancel`、`POST /api/v1/executions/{trace_id}/feedback`；
+
+**调试与排障**：
+
+- `/docs` 与 `/openapi.json` 可直接调用全部 REST 接口；
+- 每个请求的 `X-Request-Id` 即执行账本 `trace_id`，可用 `GET /api/v1/executions/{trace_id}` 或
+  `data_agent_meta.harness_query_execution` 查看 `execution_latency_ms / routed_lane / gate* / degradations_json / lineage_receipt_json`；
+- 问数 SSE 在物理执行期间会持续发送 `trace_step` 的 `VERIFY RUNNING` 心跳，工作台显示耗时与取消按钮；
+- 设置 `DATABOT_LOG_LEVEL=debug` 可提高日志级别；`query.begin/intent/compile/execute/finish` 每条日志都带 `trace_id` 与阶段耗时；
 SSE 帧的 9 类封闭契约见 [`contracts/events_and_sse.py`](contracts/events_and_sse.py)。
 
 **Wave 2 增强环端点（M5 已交付，默认开启；关闭开关即 503 `ERR_EXTENSION_DISABLED`）**：

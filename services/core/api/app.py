@@ -31,6 +31,7 @@ from .schemas import (
     BootstrapUser,
     CancelResponse,
     ChatQueryRequest,
+    ExecutionDetailResponse,
     FeedbackAcceptedResponse,
     QueryFeedbackRequest,
 )
@@ -196,6 +197,34 @@ def create_app(
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
             },
+        )
+
+    @app.get("/api/v1/executions/{trace_id}", response_model=ExecutionDetailResponse)
+    async def get_execution(trace_id: str, request: Request) -> ExecutionDetailResponse:
+        """只读执行诊断：状态、车道、Gate 结果、降级码与凭证（仅 trace 属主可见）。"""
+        auth = await _authenticate(request, require_idempotency=False)
+        services = _services(request)
+        status = await services.store.get_status(trace_id, tenant_id=auth.tenant_id)
+        if status is None or status.user_id != auth.security.user_id:
+            raise ApiError("ERR_TRACE_NOT_FOUND", "执行记录不存在", http_status=404)
+        return ExecutionDetailResponse(
+            trace_id=status.trace_id,
+            tenant_id=status.tenant_id,
+            user_id=status.user_id,
+            fsm_final_state=status.fsm_final_state,
+            created_at=status.created_at,
+            raw_user_query=status.raw_user_query,
+            execution_latency_ms=status.execution_latency_ms,
+            routed_lane=status.routed_lane,
+            step4_disambiguation_state=status.step4_disambiguation_state,
+            gate1_dsl_schema_pass=status.gate1_dsl_schema_pass,
+            gate2_static_algebra_pass=status.gate2_static_algebra_pass,
+            gate3_backtrans_score=status.gate3_backtrans_score,
+            gate4_sanity_guard_pass=status.gate4_sanity_guard_pass,
+            degradations=status.degradations,
+            lineage_receipt=status.lineage_receipt,
+            heartbeat_at=status.heartbeat_at,
+            finished_at=status.finished_at,
         )
 
     @app.post("/api/v1/executions/{trace_id}/cancel", response_model=CancelResponse)
