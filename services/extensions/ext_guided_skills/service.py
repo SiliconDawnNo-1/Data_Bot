@@ -80,6 +80,8 @@ class SkillSession:
 class _SessionEntry:
     skill_uri: str
     created_at: float
+    slots: dict[str, Any] = field(default_factory=dict)
+    reference_date: date | None = None
 
 
 class GuidedSkillsService:
@@ -221,6 +223,63 @@ class GuidedSkillsService:
             status = 504 if exc.code == "ERR_SKILL_DEADLINE_EXCEEDED" else 400
             raise SkillError(exc.code, exc.message, http_status=status) from exc
 
+    async def execute_session(
+        self,
+        session_id: str,
+        ctx: UserSecurityContext,
+        *,
+        trace_id: str,
+        reference_date: date | None = None,
+    ) -> tuple[ExtensionQueryResult, ...]:
+        """执行已就绪会话：真实走 Core 编译器 + QCRG 子查询（绝不旁路）。"""
+        entry = self._require_session(session_id, ctx)
+        if not entry.slots:
+            raise SkillError(
+                "ERR_SKILL_SESSION_NOT_READY",
+                "会话尚未提交完整槽位，无法执行",
+                http_status=409,
+            )
+        return await self.execute_playbook(
+            entry.skill_uri,
+            entry.slots,
+            ctx,
+            trace_id=trace_id,
+            reference_date=reference_date or entry.reference_date,
+        )
+
+    def attribute_session(
+        self,
+        session_id: str,
+        ctx: UserSecurityContext,
+        *,
+        baseline_rows: Sequence[Mapping[str, Any]] = (),
+        current_rows: Sequence[Mapping[str, Any]] = (),
+        curves: Sequence[CohortCurve] = (),
+        group_key: str | None = None,
+        top_k: int = 3,
+    ) -> AttributionOutcome:
+        """对已就绪会话执行白名单沙箱归因（只读，不写执行账本）。"""
+        entry = self._require_session(session_id, ctx)
+        skill = self._skill_or_error(entry.skill_uri)
+        self._require_visible(skill, ctx)
+        return self.attribute(
+            entry.skill_uri,
+            baseline_rows=baseline_rows,
+            current_rows=current_rows,
+            curves=curves,
+            group_key=group_key,
+            top_k=top_k,
+        )
+
+    def _require_session(self, session_id: str, ctx: UserSecurityContext) -> _SessionEntry:
+        entry = self._sessions.get((ctx.tenant_id, ctx.user_id, session_id))
+        if entry is None:
+            raise SkillError("ERR_SKILL_SESSION_NOT_FOUND", "技能会话不存在", http_status=404)
+        if time.monotonic() - entry.created_at > self._session_ttl:
+            del self._sessions[(ctx.tenant_id, ctx.user_id, session_id)]
+            raise SkillError("ERR_SKILL_SESSION_EXPIRED", "技能会话已超时，请重新发起", http_status=410)
+        return entry
+
     # -- 会话（REST 引导式表单） --------------------------------------------
     def start_session(self, skill_uri: str, ctx: UserSecurityContext) -> SkillSession:
         skill = self._skill_or_error(skill_uri)
@@ -254,12 +313,7 @@ class GuidedSkillsService:
         *,
         reference_date: date | None = None,
     ) -> SkillSession:
-        entry = self._sessions.get((ctx.tenant_id, ctx.user_id, session_id))
-        if entry is None:
-            raise SkillError("ERR_SKILL_SESSION_NOT_FOUND", "技能会话不存在", http_status=404)
-        if time.monotonic() - entry.created_at > self._session_ttl:
-            del self._sessions[(ctx.tenant_id, ctx.user_id, session_id)]
-            raise SkillError("ERR_SKILL_SESSION_EXPIRED", "技能会话已超时，请重新发起", http_status=410)
+        entry = self._require_session(session_id, ctx)
         skill = self._skill_or_error(entry.skill_uri)
         self._require_executable(skill)
         prefilled = self._validate(entry.skill_uri, {}, ctx).normalized_slots
@@ -276,6 +330,12 @@ class GuidedSkillsService:
             )
         plan = self._compile(
             entry.skill_uri, validation.normalized_slots, ctx, reference_date=reference_date
+        )
+        self._sessions[(ctx.tenant_id, ctx.user_id, session_id)] = _SessionEntry(
+            skill_uri=entry.skill_uri,
+            created_at=entry.created_at,
+            slots=dict(validation.normalized_slots),
+            reference_date=reference_date or entry.reference_date,
         )
         return SkillSession(
             session_id=session_id,

@@ -1,0 +1,23 @@
+# databot-engine 构建上下文最小化（避免把 .venv/.git/.env/测试数据送进 Docker daemon）
+.git
+.gitignore
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+dist
+build
+*.egg-info
+artifacts
+tests
+node_modules
+.env
+**/.env
+*.log
+.DS_Store
+deploy/orbstack/gravitino

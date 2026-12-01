@@ -197,3 +197,20 @@ async def test_cross_domain_phrasings_are_classified_multi_domain(query: str) ->
     result = await _run(_engine(), query, scoped_user())
     assert result.step2_intent_slots.domain_intent == "MULTI_DOMAIN_COMPARE"
     assert result.step4_disambiguation_gate.gate_decision != "AUTO_LOCKED"
+
+
+@pytest.mark.asyncio
+async def test_explicit_none_clarification_answers_behaves_like_omitted() -> None:
+    """POLA 回归：显式传 None 不得崩溃，必须与省略澄清答案等价。"""
+
+    engine = _engine()
+    request = IntentRequest(
+        trace_id="trace-none-0001",
+        query="2026年10月销售净收入",
+        security=scoped_user(),
+        reference_date=REF,
+        clarification_answers=None,  # type: ignore[arg-type]
+    )
+    result = await engine.run(request)
+    assert result.step4_disambiguation_gate.gate_decision == "AUTO_LOCKED"
+    assert result.step5_canonical_dsl is not None

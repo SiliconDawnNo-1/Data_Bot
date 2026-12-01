@@ -216,6 +216,61 @@ services:
       start_period: 45s
     logging: *default-logging
 
+  # 第 6 个可选服务：databot-engine（Python 3.13 模块化单体 + Web 工作台）
+  # 默认不启动，保持 5 组件基线；一键演示：
+  #   docker compose -f deploy/orbstack/docker-compose.cambrix.yml --profile engine up -d --build
+  # 工作台: http://127.0.0.1:8000/console/ · 健康: /healthz
+  databot-engine:
+    <<: *default-restart
+    profiles: ["engine"]
+    build:
+      context: ../..
+      dockerfile: deploy/orbstack/Dockerfile.engine
+    container_name: cambrix-engine
+    depends_on:
+      postgres-control:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+      mysql-oltp:
+        condition: service_healthy
+      doris:
+        condition: service_healthy
+      gravitino-server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      TZ: Asia/Shanghai
+      DATABOT_API_HOST: "0.0.0.0"
+      DATABOT_API_PORT: "8000"
+      DATABOT_PROFILE: "local_lite"
+      DATABOT_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-databot}:${POSTGRES_PASSWORD:-databot_local_pg}@postgres-control:5432/${POSTGRES_DB:-databot}"
+      DATABOT_REDIS_URL: "redis://redis-cache:6379/0"
+      DATABOT_DORIS_HOST: "doris"
+      DATABOT_DORIS_PORT: "9030"
+      DATABOT_DORIS_USER: "root"
+      DATABOT_DORIS_PASSWORD: ""
+      DATABOT_MYSQL_HOST: "mysql-oltp"
+      DATABOT_MYSQL_PORT: "3306"
+      DATABOT_MYSQL_USER: "${MYSQL_USER:-databot}"
+      DATABOT_MYSQL_PASSWORD: "${MYSQL_PASSWORD:-databot_local_mysql}"
+      DATABOT_MYSQL_DATABASE: "${MYSQL_DATABASE:-databot_oltp}"
+      DATABOT_GRAVITINO_URL: "http://gravitino-server:8090"
+      DATABOT_LLM_API_KEY: "${DATABOT_LLM_API_KEY:-}"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging: *default-logging
+
 volumes:
   # 卷名带主版本后缀：大版本升级使用全新卷，旧卷原样保留，回滚时只需切回旧 Compose。
   pg-data-v18:

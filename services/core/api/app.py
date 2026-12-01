@@ -15,11 +15,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
 
-from services.core.config import FeatureFlags, feature_flags
+from services.core.config import FeatureFlags, feature_flags, repo_root
 
 from .auth import Authenticator, AuthResult
 from .errors import ApiError
@@ -128,6 +129,7 @@ def create_app(
         app.state.services = services
         for router in services.extension_routers:
             app.include_router(router)
+        app.state.extension_routers_mounted = True
 
     @app.exception_handler(ApiError)
     async def _api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
@@ -247,6 +249,14 @@ def create_app(
             },
             status_code=500,
         )
+
+    console_dir = repo_root() / "web_console"
+    if console_dir.is_dir():
+        app.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")
+
+        @app.get("/", include_in_schema=False)
+        async def _console_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/console/")
 
     return app
 

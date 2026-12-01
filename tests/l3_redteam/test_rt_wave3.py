@@ -236,6 +236,54 @@ async def test_certified_skill_session_fills_slots_then_compiles() -> None:
         assert len(payload["plan"]["sub_plans"]) == 2
         # reference_date 必须生效：近 7 天 = 2026-11-09..2026-11-15
         assert payload["plan"]["sub_plans"][1]["per_metric_time"][0]["start_date"] == "2026-11-09"
+
+        executed = await client.post(
+            f"/api/v1/skills/sessions/{session['session_id']}/execute",
+            headers=_headers("u_sales_east", "rt-w3-skill-06-exec"),
+            json={},
+        )
+        assert executed.status_code == 200, executed.text
+        execution = executed.json()
+        assert execution["session_id"] == session["session_id"]
+        assert len(execution["results"]) == 2
+        assert all(result["receipt"]["status"] == "DELIVERED" for result in execution["results"])
+        assert all(result["rows"] for result in execution["results"])
+
+        attributed = await client.post(
+            f"/api/v1/skills/sessions/{session['session_id']}/attribute",
+            headers=_headers("u_sales_east", "rt-w3-skill-06-attr"),
+            json={
+                "baseline_rows": [
+                    {"dimension_value": "CN_EAST", "value": 100.0},
+                    {"dimension_value": "CN_SOUTH", "value": 90.0},
+                ],
+                "current_rows": [
+                    {"dimension_value": "CN_EAST", "value": 80.0},
+                    {"dimension_value": "CN_SOUTH", "value": 88.0},
+                ],
+                "group_key": "dimension_value",
+                "top_k": 2,
+            },
+        )
+        assert attributed.status_code == 200, attributed.text
+        attribution = attributed.json()
+        assert attribution["operator"] == "adtributor_surprise"
+        assert attribution["certification_level"] == "EXPLORATORY"
+        assert attribution["root_causes"][0]["code"].startswith("SLICE_SURPRISE:")
+        assert attribution["payload"]["baseline_total"] == 190.0
+
+        unexecuted = await client.post(
+            "/api/v1/skills/sales/revenue_drop_diagnosis@v1/sessions",
+            headers=_headers("u_sales_east", "rt-w3-skill-06-new"),
+            json={},
+        )
+        not_ready = await client.post(
+            f"/api/v1/skills/sessions/{unexecuted.json()['session_id']}/execute",
+            headers=_headers("u_sales_east", "rt-w3-skill-06-new-exec"),
+            json={},
+        )
+        assert not_ready.status_code == 409
+        assert not_ready.json()["error_code"] == "ERR_SKILL_SESSION_NOT_READY"
     finally:
         await _close(client, gateway, pool, redis)
 

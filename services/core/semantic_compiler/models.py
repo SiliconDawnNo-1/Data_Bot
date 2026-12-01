@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -137,10 +139,25 @@ class CompiledBundle(_Model):
     engine_id: str
 
     def safe_result_key(self, *, tenant_id: str, sensitivity_clearance: int) -> str:
-        """M3 缓存 / SingleFlight / 卡片 / 快照共用的三键合一复合键。"""
+        """M3 缓存 / SingleFlight / 卡片 / 快照共用的三键合一复合键。
+
+        ``canonical_dsl_hash`` 只覆盖 DSL 骨架，维度/谓词身份由 Step 3 grounding
+        的 ``dim_binding_id`` 间接引用（不同维度可能复用同一个 ``db_1``）。
+        因此键必须再叠加**解析后的 SQL + 参数**，否则"按大区"与"按行业"会共用
+        缓存键返回错误切片（L2 评测实测捕获）。
+        """
+        resolved_query_hash = hashlib.sha256(
+            (
+                self.canonical_dsl_hash
+                + "\x1f"
+                + self.sql
+                + "\x1f"
+                + json.dumps(self.parameters, sort_keys=True, default=str, ensure_ascii=False)
+            ).encode()
+        ).hexdigest()
         return compute_safe_result_key(
             tenant_id=tenant_id,
-            canonical_dsl_hash=self.canonical_dsl_hash,
+            canonical_dsl_hash=resolved_query_hash,
             rls_scope_hash=self.rls_scope_hash,
             sensitivity_clearance=sensitivity_clearance,
             metric_spec_hash=self.metric_spec_hash,

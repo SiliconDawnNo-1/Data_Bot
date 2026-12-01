@@ -22,3 +22,7 @@ build/
 
 # 由 determinist ic seed 脚本生成，可随时重放
 tests/fixtures/oracle_ground_truth.json
+
+# L2 评测集与报告（由确定性 seed 工厂重放生成）
+tests/fixtures/l2_eval_questions.json
+artifacts/

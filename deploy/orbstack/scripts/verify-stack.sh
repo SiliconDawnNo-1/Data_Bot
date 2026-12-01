@@ -74,6 +74,15 @@ else
   bad "metalake catalogs missing (run scripts/bootstrap-gravitino.sh)"
 fi
 
+echo "-- optional databot-engine (profile: engine)"
+if docker compose -f docker-compose.cambrix.yml ps --status running --services 2>/dev/null | grep -qx 'databot-engine'; then
+  check "engine container running" "docker inspect -f '{{.State.Running}}' cambrix-engine | grep -qx true"
+  check "engine /healthz" "curl -fsS -m 5 http://127.0.0.1:8000/healthz | grep -q '\"ok\"'"
+  check "engine workbench /console/" "curl -fsS -m 5 http://127.0.0.1:8000/console/ | grep -q 'Data_Bot'"
+else
+  echo "  ℹ️  databot-engine 未启动（可选：docker compose --profile engine up -d --build）"
+fi
+
 echo "-- resource snapshot"
 docker stats --no-stream --format '  {{.Name}}  {{.MemUsage}}  cpu={{.CPUPerc}}'
 

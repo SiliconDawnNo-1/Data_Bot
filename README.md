@@ -40,7 +40,7 @@
 | **09** | [`schemas/ontology/enterprise_domain_ontology_example.yaml`](schemas/ontology/enterprise_domain_ontology_example.yaml)<br>[`schemas/metrics/multi_stage_weighted_metric_dag.yaml`](schemas/metrics/multi_stage_weighted_metric_dag.yaml) | **企业本体与跨层加权指标 DAG 黄金示范 YAML (v3.0)**：全部 `COALESCE` 防护、商业化共置 Doris、半开区间 SCD2、残差闭合权责对账桥、骨架左联防 99.9% NULL 湮灭、0 单高客诉判 0 分与纯函数权重归一化。 |
 | **10** | [`schemas/testing/redteam_and_boundary_acceptance_spec.yaml`](schemas/testing/redteam_and_boundary_acceptance_spec.yaml) | **CI 硬门禁对抗与验收规范**：统一 `RT-01`~`RT-18` 18 条 CI 必绿用例、10 类合成数据陷阱、4 类标准测试身份与 L1–L4 性能/Chaos 基线。 |
 | **11** | [`docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md`](docs/adr/ADR-0002-data-bot-comprehensive-architecture-review.md)<br>[`docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md`](docs/adr/ADR-0003-supplementary-ux-governance-and-v1-local-architecture.md)<br>[`docs/adr/ADR-0004-component-baseline-upgrade-2026-12.md`](docs/adr/ADR-0004-component-baseline-upgrade-2026-12.md) | **已审批合入的架构决策记录（Accepted & Merged）**：完整保留 Multi-Agent 深度架构评审证据链、引导体验/治理/SPI 详细协议与 OrbStack 本地拓扑规范；ADR-0004 记录 2026-12 组件基线升级（PG 18 / Redis 8 / MySQL 8.4 / Doris 4.1 / Gravitino 1.3 / Python 3.13）与回滚机制。 |
-| **12** | [`deploy/orbstack/`](deploy/orbstack/README.md) | **v1 本地端到端组件栈 CambriX（可运行真源）**：PG 18 + pgvector 0.8.7 / Redis 8.12 / MySQL 8.4 LTS / Doris 4.1.5 / Gravitino 1.3.1 的 Compose、初始化脚本、Gravitino bootstrap 与 25 项健康检查。版本矩阵与升级回滚见 [`COMPATIBILITY.md`](deploy/orbstack/COMPATIBILITY.md)。 |
+| **12** | [`deploy/orbstack/`](deploy/orbstack/README.md) | **v1 本地端到端组件栈 CambriX（可运行真源）**：PG 18 + pgvector 0.8.7 / Redis 8.12 / MySQL 8.4 LTS / Doris 4.1.5 / Gravitino 1.3.1 的 Compose、初始化脚本、Gravitino bootstrap 与 25 项基线健康检查（启用 `--profile engine` 时 28 项）。版本矩阵与升级回滚见 [`COMPATIBILITY.md`](deploy/orbstack/COMPATIBILITY.md)。 |
 
 ---
 
@@ -84,3 +84,65 @@ SSE 帧的 9 类封闭契约见 [`contracts/events_and_sse.py`](contracts/events
 
 插件只依赖 `services/core/spi/` 的 `Protocol`（含 Core 提供的 `QueryEngine`/`SecurityContextProvider`），
 REST 路由由组合根装配注入 `ApiServices.extension_routers`，Core 主干零反向依赖。
+
+---
+
+## 四、 M7 终局验收（L2 300 条 Oracle / L4 性能与 Chaos / Web 工作台）
+
+### 1. L2 300 条分层独立 Oracle
+
+```bash
+uv run pytest tests/l2_oracle/test_l2_accuracy.py -m cambrix -s
+```
+
+- **10 个 `TIER_A_CERTIFIED` 指标 × 30 条问法 = 300 条**，覆盖 `METRIC_QUERY` / `MULTI_DIM_DRILL_DOWN` /
+  `WHAT_IF_WEIGHT_SIMULATION` / `GUIDED_DISCOVERY` 四类意图、三类“净收入”同词异义、环比、未锁账 `DATA_NOT_READY`；
+- 期望值只来自 `databot_seed/oracle.py` 的内存源数据，零经过 Data_Bot；
+- 报告写入 `artifacts/l2/l2_accuracy_report.json`，输出 `metric × intent` 矩阵与 Wilson 95% 置信下界；
+- 当前基线：**300/300，Wilson 95% 下界 98.74%**（硬门禁 ≥95.0%）。
+
+> 2026-12-01 评测捕获并修复了一个 P0 缓存缺陷：`canonical_plan_hash` 只覆盖 DSL 骨架，
+> “按大区”与“按行业”复用同一个 `db_1` 维度引用会共用 L0 缓存键并返回错误切片。
+> 现在 `safe_result_key` 叠加解析后的 SQL + 参数哈希，回归见
+> `tests/l1_unit/test_execution_gateway_cache.py::test_safe_result_key_includes_resolved_dimension_identity`。
+
+### 2. L4 性能与 5 项 Chaos
+
+```bash
+uv run pytest tests/l4_chaos -m cambrix -s
+```
+
+| 场景 | 硬门禁 | 本机实测 |
+| :--- | :--- | :--- |
+| KPI 卡片 50 并发 | P95 < 100ms | ~33ms |
+| 每日快照 50 并发 | P95 < 120ms | ~30ms |
+| L0 缓存 50 并发 | P95 < 200ms | ~20ms |
+| L1 冷查 | P95 < 3.5s | ~33ms |
+
+5 项 Chaos：停 Redis / 停 Gravitino / LLM 503 / 插件抛异常 / Doris 查询超时。
+断言：0 静默错数、0 悬挂会话、凭证 `degradations[]` 显式记录降级码；Doris 超时后
+`active_connection_ids == ∅` 且同一网关可立即正常查询。
+（Gravitino 不在在线查询路径上：Git YAML 是语义 SSOT，停 Gravitino 只影响自检与运维告警。）
+
+### 3. Web 引导工作台
+
+```bash
+uv run python -m services
+# 浏览器打开 http://127.0.0.1:8000/console/
+```
+
+- 6 步白盒推导链、澄清点选胶囊、技能槽位卡（真实执行 Doris 子计划 + 白名单归因）、
+  步级纠偏弹窗、ECharts v5 图表、三级数字凭证徽章与降级码；
+- ECharts 已本地 vendored（`web_console/vendor/echarts.min.js`），离线可用；
+- “一键演示”自动切换到 `u_exec_ceo` 并跑三部门净收入对比。
+
+### 4. 第 6 个可选服务（engine 容器）
+
+```bash
+cd deploy/orbstack
+docker compose -f docker-compose.cambrix.yml --profile engine up -d --build
+./scripts/verify-stack.sh   # 5 组件 + 可选 engine /healthz、/console/
+```
+
+默认不启动 `databot-engine`，5 组件基线不变；`--profile engine` 才会构建并加入宿主 `8000` 端口。
+容器内通过 Compose 网络直连 PG/Redis/MySQL/Doris/Gravitino，LLM 密钥仅经 `DATABOT_LLM_API_KEY` 注入。

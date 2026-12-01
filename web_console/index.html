@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Data_Bot 引导式工作台</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">DB</div>
+        <div>
+          <h1>Data_Bot</h1>
+          <p>CambriX 本地引导式工作台</p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="user-select">测试身份（服务端组装权限）</label>
+        <select id="user-select">
+          <option value="u_sales_east">u_sales_east · 华东销售</option>
+          <option value="u_sales_south">u_sales_south · 华南销售</option>
+          <option value="u_exec_ceo">u_exec_ceo · 高管全域</option>
+          <option value="u_fin_analyst">u_fin_analyst · 财务分析</option>
+        </select>
+      </div>
+
+      <div class="user-card" id="user-card">
+        <div class="row"><span>状态</span><span id="conn-status">连接中…</span></div>
+        <div class="row"><span>域</span><span id="user-domain">—</span></div>
+        <div class="row"><span>权限范围</span><span id="user-scope">—</span></div>
+        <div class="row"><span>Profile</span><span id="user-profile">—</span></div>
+      </div>
+
+      <div>
+        <div class="field"><label>已启用意图</label></div>
+        <div class="chips" id="intent-chips"></div>
+      </div>
+      <div>
+        <div class="field"><label>已启用插件</label></div>
+        <div class="chips" id="extension-chips"></div>
+      </div>
+
+      <div>
+        <div class="field"><label>推荐问法</label></div>
+        <div class="suggestions" id="suggestions"></div>
+      </div>
+
+      <div class="actions">
+        <button class="button ghost" id="demo-button">一键演示</button>
+        <button class="button ghost" id="clear-button">清空</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="main-header">
+        <div>
+          <h2>引导式智能问数</h2>
+          <p>6 步白盒推导链 · 澄清胶囊 · 步级纠偏 · 三级数字凭证</p>
+        </div>
+        <div class="actions">
+          <button class="button" id="skills-button">认证技能</button>
+        </div>
+      </header>
+
+      <form class="composer" id="composer">
+        <textarea id="query-input" placeholder="例如：2026年10月各销售大区的净收入（Ctrl/⌘ + Enter 发送）"></textarea>
+        <button class="button primary" id="send-button" type="submit">发送</button>
+      </form>
+
+      <section class="log" id="log">
+        <div class="empty">输入问题开始，或点击左侧推荐问法 / “一键演示”。</div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true">
+      <h3 id="modal-title">步级纠偏</h3>
+      <div class="grid">
+        <div class="field"><label>步骤</label><input id="modal-step" readonly /></div>
+        <div class="field">
+          <label>纠偏类型</label>
+          <select id="modal-type">
+            <option value="FILTER_BINDING_FIX">FILTER_BINDING_FIX</option>
+            <option value="ALIAS_FIX">ALIAS_FIX</option>
+            <option value="DEFAULT_WINDOW_FIX">DEFAULT_WINDOW_FIX</option>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label>目标短语</label><input id="modal-target" placeholder="例如：上月" /></div>
+      <div class="field"><label>结构化补丁（JSON AST）</label><textarea id="modal-patch" rows="7">{}</textarea></div>
+      <div class="field"><label>理由</label><input id="modal-rationale" placeholder="为什么需要这次纠偏" /></div>
+      <div class="valuation" id="modal-result"></div>
+      <footer>
+        <button class="button ghost" id="modal-cancel">取消</button>
+        <button class="button primary" id="modal-submit">提交纠偏</button>
+      </footer>
+    </div>
+  </div>
+
+  <script src="./vendor/echarts.min.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

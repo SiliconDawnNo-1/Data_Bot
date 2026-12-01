@@ -178,3 +178,54 @@ def test_ambiguous_rows_roundtrip_as_json_safe() -> None:
     assert decoded.rows[0][0] == "2026-10-01"
     assert decoded.rows[0][1] == pytest.approx(1.5)
     assert decoded.rows[0][2] is None
+
+
+def test_safe_result_key_includes_resolved_dimension_identity() -> None:
+    """回归：同一 DSL 骨架按不同维度分组时，safe_result_key 必须不同。
+
+    计划里的 ``group_by_dim_refs`` 只是 ``db_1`` 引用，维度身份在 Step 3 grounding；
+    若缓存键只看 ``canonical_plan_hash``，"按大区"与"按行业"会串结果（L2 实测抓获）。
+    """
+
+    from services.core.semantic_compiler import default_catalog
+
+    from tests.support import (
+        all_scope_user,
+        anchor,
+        candidate,
+        compile_plan,
+        dim_binding,
+        grounding,
+        metric_plan,
+    )
+
+    catalog = default_catalog()
+    sales = "metric://sales/net_revenue@v1"
+    candidates = [candidate(catalog, "mc_1", sales)]
+    plan = metric_plan(catalog, candidates=candidates, time_anchor=anchor(), group_refs=("db_1",))
+    user = all_scope_user()
+    region = compile_plan(
+        plan,
+        security=user,
+        ground=grounding(metrics=candidates, dims=[dim_binding("db_1", "dim://sales/sales_region")]),
+        anchors=(anchor(),),
+    )
+    industry = compile_plan(
+        plan,
+        security=user,
+        ground=grounding(metrics=candidates, dims=[dim_binding("db_1", "dim://sales/industry_lvl1")]),
+        anchors=(anchor(),),
+    )
+    assert region.canonical_dsl_hash == industry.canonical_dsl_hash  # 骨架相同
+    assert region.safe_result_key(tenant_id="default", sensitivity_clearance=4) != industry.safe_result_key(
+        tenant_id="default", sensitivity_clearance=4
+    )
+    same = compile_plan(
+        plan,
+        security=user,
+        ground=grounding(metrics=candidates, dims=[dim_binding("db_1", "dim://sales/sales_region")]),
+        anchors=(anchor(),),
+    )
+    assert same.safe_result_key(tenant_id="default", sensitivity_clearance=4) == region.safe_result_key(
+        tenant_id="default", sensitivity_clearance=4
+    )

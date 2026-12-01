@@ -19,9 +19,121 @@ from databot_seed.generator import (
 
 DEFAULT_WEIGHTS = {"w_growth": 0.35, "w_fulfillment": 0.25, "w_service": 0.25, "w_safety": 0.15}
 
+SALES = "metric://sales/net_revenue@v1"
+PAYMENT = "metric://sales/payment_collected@v1"
+MONETIZATION = "metric://monetization/net_revenue@v2"
+FINANCE = "metric://finance/net_revenue@v1"
+UNPERFORMED = "metric://finance/unperformed_deferred_revenue@v1"
+PRIOR_RELEASED = "metric://finance/prior_deferred_revenue_released@v1"
+REBATE = "metric://sales/channel_rebate_accrued@v1"
+VAT = "metric://finance/vat_tax_deduction@v1"
+BAD_DEBT = "metric://finance/bad_debt_provision@v1"
+INVENTORY = "metric://sales/sku_inventory_units@v1"
+
+GROUP_REGION = "dim://sales/sales_region"
+GROUP_INDUSTRY = "dim://sales/industry_lvl1"
+
 
 def _sum(rows: list[dict[str, Any]], key: str) -> float:
     return round(sum(float(r[key] or 0.0) for r in rows), 2)
+
+
+def _month(day: str) -> str:
+    return day[:7]
+
+
+def _scd2_value(
+    customers: list[dict[str, Any]], customer_id: str, day: str, column: str
+) -> str | None:
+    """半开区间 ``[eff_start_dt, eff_end_dt)`` 的客户维回溯（与编译器同一语义）。"""
+    for row in customers:
+        if row["customer_id"] != customer_id:
+            continue
+        if row["eff_start_dt"] <= day and (row["eff_end_dt"] is None or day < row["eff_end_dt"]):
+            return str(row[column])
+    return None
+
+
+def _payment_collected(ds: Dataset, month: str) -> float:
+    return round(
+        sum(float(r["pay_amount"] or 0.0) for r in ds.rows("dwd_contract_payment_di") if _month(r["pay_date"]) == month),
+        2,
+    )
+
+
+def _payment_daily(ds: Dataset, day: str) -> float:
+    return round(
+        sum(float(r["pay_amount"] or 0.0) for r in ds.rows("dwd_contract_payment_di") if r["pay_date"] == day),
+        2,
+    )
+
+
+def _inventory_daily(ds: Dataset, day: str) -> float:
+    return round(
+        sum(float(r["stock_units"] or 0.0) for r in ds.rows("dws_sku_inventory_d") if r["stat_date"] == day),
+        2,
+    )
+
+
+def _bridge_components(ds: Dataset, month: str) -> dict[str, float] | None:
+    matches = [
+        r
+        for r in ds.rows("ads_fin_revenue_bridge_m")
+        if r["accounting_period_month"] == month
+        and r["audit_status"] == "LOCKED"
+        and r["ledger_book"] == "GAAP_CN"
+    ]
+    if not matches:
+        return None
+    row = matches[0]
+    return {
+        "unperformed_deferred_revenue": round(float(row["new_unperformed_deferred_amt"]), 2),
+        "prior_deferred_revenue_released": round(float(row["prior_deferred_released_amt"]), 2),
+        "channel_rebate_accrued": round(float(row["sales_channel_rebate_amt"]), 2),
+        "vat_tax_deduction": round(float(row["output_vat_tax"]), 2),
+        "bad_debt_provision": round(float(row["bad_debt_provision_amt"]), 2),
+    }
+
+
+def _group_sales_by(
+    ds: Dataset, *, month: str, dim_column: str
+) -> dict[str, float]:
+    customers = ds.rows("dim_enterprise_customer_scd2")
+    grouped: dict[str, float] = {}
+    for row in ds.rows("dws_sales_contract_daily"):
+        if (
+            row["stat_month"] != month
+            or row["is_deleted"] != 0
+            or row["order_env"] != "PROD"
+            or row["approval_status"] != "APPROVED"
+        ):
+            continue
+        group = _scd2_value(customers, row["customer_id"], row["sign_date"], dim_column)
+        if group is None:
+            continue
+        amount = (
+            float(row["signed_contract_amt_tax_incl"])
+            - float(row["commercial_discount_amt"])
+            - float(row["canceled_refund_amt"])
+        )
+        grouped[group] = round(grouped.get(group, 0.0) + amount, 2)
+    return dict(sorted(grouped.items()))
+
+
+def _group_payment_by(
+    ds: Dataset, *, month: str, dim_column: str
+) -> dict[str, float]:
+    customers = ds.rows("dim_enterprise_customer_scd2")
+    grouped: dict[str, float] = {}
+    for row in ds.rows("dwd_contract_payment_di"):
+        if _month(row["pay_date"]) != month:
+            continue
+        group = _scd2_value(customers, row["customer_id"], row["pay_date"], dim_column)
+        if group is None:
+            continue
+        amount = float(row["pay_amount"] or 0.0)
+        grouped[group] = round(grouped.get(group, 0.0) + amount, 2)
+    return dict(sorted(grouped.items()))
 
 
 def _sales_net_revenue(ds: Dataset, month: str = "2026-10") -> float:
@@ -32,6 +144,9 @@ def _sales_net_revenue(ds: Dataset, month: str = "2026-10") -> float:
             - float(r["canceled_refund_amt"])
             for r in ds.rows("dws_sales_contract_daily")
             if r["stat_month"] == month
+            and r["is_deleted"] == 0
+            and r["order_env"] == "PROD"
+            and r["approval_status"] == "APPROVED"
         ),
         2,
     )
@@ -46,6 +161,8 @@ def _monetization_net_revenue(ds: Dataset, month: str = "2026-10") -> float:
             - float(r["traffic_channel_share_amt"])
             for r in ds.rows("dws_ad_billing_consume_d")
             if r["stat_month"] == month
+            and r["is_spam_traffic"] == 0
+            and r["account_type"] != "INTERNAL_TEST"
         ),
         2,
     )
@@ -55,7 +172,11 @@ def _finance_locked_rows(ds: Dataset, period: str = "2026-10") -> list[dict[str,
     return [
         r
         for r in ds.rows("ads_fin_recognized_revenue_m")
-        if r["accounting_period_month"] == period and r["audit_status"] == "LOCKED"
+        if (
+            r["accounting_period_month"] == period
+            and r["audit_status"] == "LOCKED"
+            and r["ledger_book"] == "GAAP_CN"
+        )
     ]
 
 
@@ -194,12 +315,59 @@ def build_oracle(seed: int | None = None) -> dict[str, Any]:
         - float(bridge["bad_debt_provision_amt"]),
         2,
     )
+    bridge_oct = _bridge_components(ds, "2026-10") or {}
+    bridge_nov = _bridge_components(ds, "2026-11")
+    payment_oct = _payment_collected(ds, "2026-10")
     orders = ds.rows("dwd_trade_order_detail_di")
     refund_null_ratio = round(
         sum(1 for o in orders if o["refund_amount"] is None) / len(orders), 6
     )
     customers = ds.rows("dim_enterprise_customer_scd2")
     cust108 = [c for c in customers if c["customer_id"] == "CUST_108"]
+
+    metric_values: dict[str, dict[str, float | None]] = {
+        SALES: {"2026-10": sales, "2026-11": sales_nov},
+        MONETIZATION: {"2026-10": monetization, "2026-11": monetization_nov},
+        FINANCE: {"2026-10": finance, "2026-11": None},
+        PAYMENT: {"2026-10": payment_oct},
+        UNPERFORMED: {"2026-10": bridge_oct.get("unperformed_deferred_revenue"), "2026-11": None if bridge_nov is None else bridge_nov.get("unperformed_deferred_revenue")},
+        PRIOR_RELEASED: {"2026-10": bridge_oct.get("prior_deferred_revenue_released"), "2026-11": None if bridge_nov is None else bridge_nov.get("prior_deferred_revenue_released")},
+        REBATE: {"2026-10": bridge_oct.get("channel_rebate_accrued"), "2026-11": None if bridge_nov is None else bridge_nov.get("channel_rebate_accrued")},
+        VAT: {"2026-10": bridge_oct.get("vat_tax_deduction"), "2026-11": None if bridge_nov is None else bridge_nov.get("vat_tax_deduction")},
+        BAD_DEBT: {"2026-10": bridge_oct.get("bad_debt_provision"), "2026-11": None if bridge_nov is None else bridge_nov.get("bad_debt_provision")},
+        INVENTORY: {day: _inventory_daily(ds, day) for day in ("2026-10-01", "2026-10-15", "2026-10-28", "2026-10-29", "2026-10-30")},
+    }
+
+    metric_groups: dict[str, dict[str, dict[str, dict[str, float]]]] = {
+        SALES: {
+            GROUP_REGION: {
+                "2026-10": _group_sales_by(ds, month="2026-10", dim_column="region_code"),
+                "2026-11": _group_sales_by(ds, month="2026-11", dim_column="region_code"),
+            },
+            GROUP_INDUSTRY: {
+                "2026-10": _group_sales_by(ds, month="2026-10", dim_column="industry_lvl1_code"),
+                "2026-11": _group_sales_by(ds, month="2026-11", dim_column="industry_lvl1_code"),
+            },
+        },
+        PAYMENT: {
+            GROUP_REGION: {
+                "2026-10": _group_payment_by(ds, month="2026-10", dim_column="region_code"),
+            },
+            GROUP_INDUSTRY: {
+                "2026-10": _group_payment_by(ds, month="2026-10", dim_column="industry_lvl1_code"),
+            },
+        },
+    }
+    metric_daily: dict[str, dict[str, float]] = {
+        PAYMENT: {
+            day: _payment_daily(ds, day)
+            for day in ("2026-10-01", "2026-10-08", "2026-10-15", "2026-10-22", "2026-10-28")
+        },
+        INVENTORY: {
+            day: _inventory_daily(ds, day)
+            for day in ("2026-10-01", "2026-10-15", "2026-10-28", "2026-10-29", "2026-10-30")
+        },
+    }
 
     return {
         "rng_seed": ds.meta["rng_seed"],
@@ -252,14 +420,9 @@ def build_oracle(seed: int | None = None) -> dict[str, Any]:
                 "transfer_event": {"user_id": "u_sales_east", "from": "CN_EAST", "to": "CN_SOUTH"},
             },
         },
-        "metrics": {
-            "metric://sales/net_revenue@v1": {"2026-10": sales, "2026-11": sales_nov},
-            "metric://monetization/net_revenue@v2": {
-                "2026-10": monetization,
-                "2026-11": monetization_nov,
-            },
-            "metric://finance/net_revenue@v1": {"2026-10": finance, "2026-11": None},
-        },
+        "metrics": metric_values,
+        "metric_groups": metric_groups,
+        "metric_daily": metric_daily,
         "health": _health_scores(ds),
     }
 

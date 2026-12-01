@@ -691,3 +691,29 @@ def test_health_empty_readiness_snapshot_fails_closed() -> None:
     )
     assert bundle.metric_readiness[HEALTH].status == "DATA_NOT_READY"
     assert "WHERE 1 = 0" in bundle.sql
+
+
+def test_mom_shift_uses_full_prior_month_with_month_end_alignment() -> None:
+    """回归：MOM 前期区间不得被 min(day, 28) 截断（11 月→10 月必须含 10/29–10/31）。"""
+
+    from datetime import date
+
+    from services.core.semantic_compiler.compiler import _shift_period
+
+    assert _shift_period(date(2026, 11, 1), date(2026, 11, 30), "MOM") == (
+        date(2026, 10, 1),
+        date(2026, 10, 31),
+    )
+    assert _shift_period(date(2026, 10, 1), date(2026, 10, 31), "MOM") == (
+        date(2026, 9, 1),
+        date(2026, 9, 30),
+    )
+    assert _shift_period(date(2026, 3, 1), date(2026, 3, 31), "MOM") == (
+        date(2026, 2, 1),
+        date(2026, 2, 28),
+    )
+    # 非整月窗口保持相对日偏移
+    assert _shift_period(date(2026, 11, 9), date(2026, 11, 15), "MOM") == (
+        date(2026, 10, 9),
+        date(2026, 10, 15),
+    )

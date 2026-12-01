@@ -42,10 +42,21 @@ cd deploy/orbstack
 cp .env.example .env          # 首次；.env 已被 git 忽略
 docker compose -f docker-compose.cambrix.yml up -d --wait
 ./scripts/bootstrap-gravitino.sh   # 幂等：metalake + 2 个 catalog
-./scripts/verify-stack.sh          # 25 项端到端健康检查（含版本断言）
+./scripts/verify-stack.sh          # 25 项基线健康检查（含版本断言）
 ```
 
 首次启动约 1–2 分钟（Doris FE/BE 冷启最慢）。`verify-stack.sh` 全绿即组件层就绪，可以进入 `services/` 开发。
+
+### 可选第 6 个服务：`databot-engine` + Web 工作台
+
+```bash
+docker compose -f docker-compose.cambrix.yml --profile engine up -d --build
+./scripts/verify-stack.sh          # 28 项（5 组件 + engine 健康 /healthz /console/）
+open http://127.0.0.1:8000/console/
+```
+
+默认不启动，5 组件基线不变。Engine 容器内存上限 512M（实测约 72M），
+通过 Compose 网络直连 PG/Redis/MySQL/Doris/Gravitino；LLM 密钥只经 `DATABOT_LLM_API_KEY` 注入。
 
 常用命令：
 

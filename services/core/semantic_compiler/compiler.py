@@ -1167,7 +1167,7 @@ def _shift_period(start: date, end: date, offset: str) -> tuple[date, date]:
         except ValueError:
             return start.replace(year=start.year - 1, day=28), end.replace(year=end.year - 1, day=28)
     if offset == "MOM":
-        return _add_months(start, -1), _add_months(end, -1)
+        return _add_months(start, -1), _add_months(end, -1, keep_month_end=True)
     if offset == "WOW":
         return start - timedelta(days=7), end - timedelta(days=7)
     if offset == "DOD":
@@ -1175,10 +1175,19 @@ def _shift_period(start: date, end: date, offset: str) -> tuple[date, date]:
     return start, end
 
 
-def _add_months(value: date, months: int) -> date:
+def _add_months(value: date, months: int, *, keep_month_end: bool = False) -> date:
+    """月份平移；``keep_month_end`` 时把“月末”映射到目标月月末。
+
+    MOM 环比必须用完整前期区间：11 月（30 天）回退到 10 月应是 10-31，
+    而不是 ``min(day, 28)`` 得到的 10-28（会漏算 29–31 日的数据）。
+    """
     total = value.year * 12 + (value.month - 1) + months
     year, month = divmod(total, 12)
-    return date(year, month + 1, min(value.day, 28))
+    year, month = year, month + 1
+    target_last = (date(year + (month // 12), month % 12 + 1, 1) - timedelta(days=1)).day
+    source_last = (date(value.year + (value.month // 12), value.month % 12 + 1, 1) - timedelta(days=1)).day
+    day = target_last if keep_month_end and value.day == source_last else min(value.day, target_last)
+    return date(year, month, day)
 
 
 def _filter_columns(node: dict) -> set[str]:

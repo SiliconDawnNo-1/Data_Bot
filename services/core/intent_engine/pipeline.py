@@ -70,11 +70,11 @@ class IntentEngine:
             inherited_metrics=step1.inherited_metric_mentions,
             inherited_dimensions=step1.inherited_dimension_mentions,
         )
-        slots = _apply_clarification_answers(slots, request.clarification_answers)
+        slots = _apply_clarification_answers(slots, request.clarification_answers or {})
         slots = _inherit_follow_up_intent(slots, step1.step1.is_follow_up, step1.step1.inheritance_security_verified, request.previous_result)
 
         grounding = run_step3(slots, security=security, index=self.index)
-        grounding, slots = _apply_scope_answer(grounding, slots, request.clarification_answers)
+        grounding, slots = _apply_scope_answer(grounding, slots, request.clarification_answers or {})
 
         gate = run_step4(slots, grounding, security=security, index=self.index)
         plan = sign_plan(

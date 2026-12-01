@@ -295,6 +295,12 @@ async def build_runtime(
         app = create_app(services)
     else:
         app.state.services = services
+        # ``python -m services`` 的 lifespan 路径在 app 创建后才装配服务；
+        # 扩展路由必须在这里补挂，否则真实运行下 KPI/技能/纠偏等全部 404。
+        if not getattr(app.state, "extension_routers_mounted", False):
+            for router in services.extension_routers:
+                app.include_router(router)
+            app.state.extension_routers_mounted = True
     return EngineRuntime(
         services=services,
         app=app,
