@@ -72,7 +72,15 @@ curl -N -X POST http://127.0.0.1:8000/api/v1/chat/queries \
   -d '{"query":"2026年10月销售净收入","session_id":"demo-session-001","reference_date":"2026-11-15"}'
 ```
 
-其余端点：`GET /api/v1/workbench/bootstrap`、`POST /api/v1/executions/{trace_id}/cancel`、`POST /api/v1/executions/{trace_id}/feedback`；
+其余端点：`GET /api/v1/workbench/bootstrap`、`GET /api/v1/executions/{trace_id}`（只读诊断：状态/车道/Gate/降级码/凭证）、`POST /api/v1/executions/{trace_id}/cancel`、`POST /api/v1/executions/{trace_id}/feedback`；
+
+**调试与排障**：
+
+- `/docs` 与 `/openapi.json` 可直接调用全部 REST 接口；
+- 每个请求的 `X-Request-Id` 即执行账本 `trace_id`，可用 `GET /api/v1/executions/{trace_id}` 或
+  `data_agent_meta.harness_query_execution` 查看 `execution_latency_ms / routed_lane / gate* / degradations_json / lineage_receipt_json`；
+- 问数 SSE 在物理执行期间会持续发送 `trace_step` 的 `VERIFY RUNNING` 心跳，工作台显示耗时与取消按钮；
+- 设置 `DATABOT_LOG_LEVEL=debug` 可提高日志级别；`query.begin/intent/compile/execute/finish` 每条日志都带 `trace_id` 与阶段耗时；
 SSE 帧的 9 类封闭契约见 [`contracts/events_and_sse.py`](contracts/events_and_sse.py)。
 
 **Wave 2 增强环端点（M5 已交付，默认开启；关闭开关即 503 `ERR_EXTENSION_DISABLED`）**：

@@ -154,9 +154,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .step .summary { font-size: 12px; margin-top: 5px; }
 .step.DONE { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
 .step.FAILED { border-color: color-mix(in srgb, var(--bad) 55%, var(--border)); }
+.step.RUNNING { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .step .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); position: absolute; top: 11px; right: 10px; }
 .step.DONE .dot { background: var(--ok); }
 .step.FAILED .dot { background: var(--bad); }
+.step.RUNNING .dot { background: var(--warn); animation: dotPulse 1s ease-in-out infinite; }
+@keyframes dotPulse {
+  0%, 100% { opacity: .35; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.elapsed { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .step .fix {
   position: absolute; right: 8px; bottom: 8px; font-size: 11px;
   border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 0;

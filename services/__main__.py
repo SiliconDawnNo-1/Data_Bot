@@ -5,6 +5,7 @@ HTTP 服务只是 v1 的演示与联调入口；关闭全部 7 个插件时，�
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator, Callable
@@ -42,7 +43,13 @@ app = build_app()
 def main() -> int:
     host = os.environ.get("DATABOT_API_HOST", "127.0.0.1")
     port = int(os.environ.get("DATABOT_API_PORT", "8000"))
-    uvicorn.run(app, host=host, port=port, log_level=os.environ.get("DATABOT_LOG_LEVEL", "info"))
+    log_level = os.environ.get("DATABOT_LOG_LEVEL", "info").upper()
+    logging.basicConfig(
+        level=log_level,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        force=True,
+    )
+    uvicorn.run(app, host=host, port=port, log_level=log_level.lower())
     return 0
 
 

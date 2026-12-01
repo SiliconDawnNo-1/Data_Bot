@@ -43,12 +43,14 @@ def rule_extract_slots(
     inherited_metrics: tuple[str, ...] = (),
     inherited_dimensions: tuple[str, ...] = (),
 ) -> Step2IntentSlots:
-    metric_mentions = [m.phrase for m in index.match_metric_mentions(query)]
-    if inherited_metrics:
+    # 继承只在“本轮没有显式指标/维度”时发生。否则上一轮的 DAG 指标会污染本轮
+    # 普通指标查询，触发 ERR_DAG_METRIC_MULTI_LOCK（跨轮上下文污染根因）。
+    own_metric_mentions = index.match_metric_mentions(query)
+    metric_mentions = [mention.phrase for mention in own_metric_mentions]
+    if not own_metric_mentions:
         for phrase in inherited_metrics:
-            if phrase not in metric_mentions:
+            if phrase not in metric_mentions and not phrase.startswith("metric://"):
                 metric_mentions.append(phrase)
-    if not metric_mentions:
         # 继承的是 URI 短语时回退到 cn_name 再匹配
         for phrase in inherited_metrics:
             if phrase.startswith("metric://"):
@@ -58,13 +60,15 @@ def rule_extract_slots(
                 if phrase == index.dag.metric_uri and index.dag.cn_name not in metric_mentions:
                     metric_mentions.append(index.dag.cn_name)
 
-    dimension_mentions = [dim.cn_name for dim in index.match_dimension_mentions(query)]
-    for phrase in inherited_dimensions:
-        if phrase not in dimension_mentions:
-            dimension_mentions.append(phrase)
+    own_dimensions = index.match_dimension_mentions(query)
+    dimension_mentions = [dim.cn_name for dim in own_dimensions]
+    if not own_dimensions:
+        for phrase in inherited_dimensions:
+            if phrase not in dimension_mentions:
+                dimension_mentions.append(phrase)
 
     segment_mentions = [
-        dim.cn_name for dim in index.match_dimension_mentions(query) if dim.dim_type == "PREDEFINED_SEGMENT_FILTER"
+        dim.cn_name for dim in own_dimensions if dim.dim_type == "PREDEFINED_SEGMENT_FILTER"
     ]
 
     filter_mentions: list[RawFilterMention] = []

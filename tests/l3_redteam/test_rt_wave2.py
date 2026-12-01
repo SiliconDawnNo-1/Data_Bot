@@ -150,7 +150,7 @@ async def test_rt15_prewarm_cross_scope_isolation(wave2) -> None:
     # 南区同文提问：必须 miss 东区预热缓存（物理查询 +1），且严格返回南区结果
     before = wave2.gateway.executor.physical_query_count
     frames = await _chat(wave2, user="u_sales_south", query=query, trace_id="rt15-south-1")
-    verify = _first(frames, "trace_step", step_code="VERIFY")
+    verify = _first(frames, "trace_step", step_code="VERIFY", status="DONE")
     assert verify["technical_payload"]["cached"] is False
     assert wave2.gateway.executor.physical_query_count == before + 1
     south_value = _value_by_uri(_first(frames, "table_payload"), SALES)

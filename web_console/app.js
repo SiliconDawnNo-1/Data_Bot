@@ -114,7 +114,9 @@
         el("div", { class: "meta", id: `${id}-meta`, text: "正在建立 SSE 流…" }),
       ]),
       el("div", { class: "actions" }, [
+        el("span", { class: "elapsed", id: `${id}-elapsed`, text: "0.0s" }),
         el("span", { class: "badge", id: `${id}-state`, text: "RUNNING" }),
+        el("button", { class: "button ghost", id: `${id}-cancel`, type: "button", text: "取消" }),
       ]),
     ]);
     const steps = el("div", { class: "steps" });
@@ -124,6 +126,12 @@
     run.body = body;
     run.state = $(`#${id}-state`);
     run.meta = $(`#${id}-meta`);
+    run.elapsed = $(`#${id}-elapsed`);
+    run.cancelButton = $(`#${id}-cancel`);
+    run.cancelButton.hidden = true;
+    run.cancelButton.addEventListener("click", () => cancelRun(run));
+    run.startedAt = null;
+    run.timer = null;
     for (const code of STEP_ORDER) {
       const tile = el("div", { class: "step", id: `${id}-${code}` }, [
         el("span", { class: "dot" }),
@@ -138,10 +146,51 @@
     return { run, id };
   }
 
+  function startRunClock(run) {
+    run.startedAt = performance.now();
+    if (run.timer) clearInterval(run.timer);
+    run.timer = setInterval(() => {
+      if (run.startedAt === null) return;
+      run.elapsed.textContent = `${((performance.now() - run.startedAt) / 1000).toFixed(1)}s`;
+    }, 100);
+  }
+
+  function stopRunClock(run) {
+    if (run.timer) clearInterval(run.timer);
+    run.timer = null;
+    if (run.startedAt !== null) {
+      run.elapsed.textContent = `${((performance.now() - run.startedAt) / 1000).toFixed(1)}s`;
+    }
+  }
+
+  async function cancelRun(run) {
+    if (!run.traceId || run.cancelButton.disabled) return;
+    run.cancelButton.disabled = true;
+    run.cancelButton.textContent = "取消中…";
+    try {
+      const response = await fetch(`/api/v1/executions/${run.traceId}/cancel`, {
+        method: "POST",
+        headers: headers({ "Content-Type": "application/json" }),
+        body: "{}",
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.ok) {
+        run.cancelButton.textContent = "已请求取消";
+      } else if (body.error_code === "ERR_TRACE_NOT_RUNNING") {
+        run.cancelButton.textContent = "已结束";
+      } else {
+        run.cancelButton.textContent = body.error_code || "取消失败";
+      }
+    } catch (error) {
+      run.cancelButton.textContent = "取消失败";
+    }
+  }
+
   async function send(query, clarificationAnswers) {
     const text = String(query || "").trim();
     if (!text) return;
     const { run, id } = newRun(text);
+    startRunClock(run);
     $("#query-input").value = "";
     try {
       const response = await fetch("/api/v1/chat/queries", {
@@ -161,6 +210,7 @@
       run.meta.textContent = "SSE 流已建立";
       await consumeSse(response.body, run);
     } catch (error) {
+      stopRunClock(run);
       run.state.textContent = "FAILED";
       run.state.className = "badge PARTIAL_NOT_READY";
       run.body.append(el("div", { class: "card error", text: `请求失败：${error.message}` }));
@@ -183,6 +233,7 @@
         if (frame) handleFrame(frame, run);
       }
     }
+    stopRunClock(run);
   }
 
   function parseBlock(block) {
@@ -210,6 +261,8 @@
     if (event === "attribution_card") return renderAttribution(data, run);
     if (event === "data_receipt") return renderReceipt(data, run);
     if (event === "done") {
+      stopRunClock(run);
+      run.cancelButton.hidden = true;
       run.state.textContent = data.fsm_final_state;
       run.state.className = `badge ${data.fsm_final_state.includes("PARTIAL") ? "PARTIAL_NOT_READY" : data.fsm_final_state.includes("EXPLORATORY") ? "EXPLORATORY" : "CERTIFIED"}`;
       run.meta.textContent = `trace ${data.trace_id}`;
@@ -221,6 +274,7 @@
   function renderStep(data, run) {
     run.traceId = data.trace_id;
     state.lastTraceId = data.trace_id;
+    run.cancelButton.hidden = false;
     const tile = run.steps[data.step_code];
     if (!tile) return;
     tile.classList.remove("DONE", "FAILED");
@@ -440,6 +494,8 @@
   }
 
   function renderError(data, run) {
+    stopRunClock(run);
+    run.cancelButton.hidden = true;
     run.state.textContent = "ERROR";
     run.state.className = "badge PARTIAL_NOT_READY";
     const container = el("div", { class: "card error" }, [

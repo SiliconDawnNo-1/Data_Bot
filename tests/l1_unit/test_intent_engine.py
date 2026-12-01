@@ -214,3 +214,61 @@ async def test_explicit_none_clarification_answers_behaves_like_omitted() -> Non
     result = await engine.run(request)
     assert result.step4_disambiguation_gate.gate_decision == "AUTO_LOCKED"
     assert result.step5_canonical_dsl is not None
+
+
+@pytest.mark.asyncio
+async def test_explicit_metric_after_dag_does_not_inherit_previous_dag_metric() -> None:
+    """跨轮污染回归：先问健康度 DAG，再问普通指标，不得继承上一轮 DAG 指标。"""
+
+    from services.core.semantic_compiler import CompileInput, SemanticCompiler
+
+    engine = _engine()
+    user = scoped_user()
+    first = await _run(engine, "2026年10月核心商户健康分", user)
+    assert first.step5_canonical_dsl is not None
+    assert first.step5_canonical_dsl.plan_type == "METRIC_QUERY_PLAN"
+
+    second = await engine.run(
+        IntentRequest(
+            trace_id="trace-dag-inherit-2",
+            query="2026年10月各销售大区的净收入",
+            security=user,
+            reference_date=REF,
+            previous_result=first,
+            previous_security=user,
+        )
+    )
+    assert second.step1_temporal_coref.inheritance_security_verified is True
+    plan = second.step5_canonical_dsl
+    assert plan is not None
+    assert plan.plan_type == "METRIC_QUERY_PLAN"
+    assert plan.locked_metrics == ("metric://sales/net_revenue@v1",)
+    # 编译必须成功，证明不会再触发 ERR_DAG_METRIC_MULTI_LOCK
+    compiled = SemanticCompiler().compile(CompileInput.from_pipeline(second))
+    assert compiled.metric_uris == ("metric://sales/net_revenue@v1",)
+
+
+@pytest.mark.asyncio
+async def test_explicit_dimension_replaces_previous_grouping_in_follow_up() -> None:
+    """显式换维度时，不得把上一轮“大区”继续合并进本轮“行业”分组。"""
+
+    engine = _engine()
+    user = scoped_user()
+    first = await _run(engine, "2026年10月各销售大区的净收入", user)
+    assert first.step5_canonical_dsl is not None
+    second = await engine.run(
+        IntentRequest(
+            trace_id="trace-dim-inherit-2",
+            query="2026年10月按行业拆分的净收入",
+            security=user,
+            reference_date=REF,
+            previous_result=first,
+            previous_security=user,
+        )
+    )
+    plan = second.step5_canonical_dsl
+    assert plan is not None
+    assert plan.plan_type == "METRIC_QUERY_PLAN"
+    dim_uris = {dim.dim_uri for dim in second.step3_ontology_grounding.bound_dimensions}
+    assert dim_uris == {"dim://sales/industry_lvl1"}
+    assert len(plan.group_by_dim_refs) == 1

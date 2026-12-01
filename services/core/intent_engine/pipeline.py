@@ -71,7 +71,19 @@ class IntentEngine:
             inherited_dimensions=step1.inherited_dimension_mentions,
         )
         slots = _apply_clarification_answers(slots, request.clarification_answers or {})
-        slots = _inherit_follow_up_intent(slots, step1.step1.is_follow_up, step1.step1.inheritance_security_verified, request.previous_result)
+        # 本轮显式提到指标或维度时，上一轮意图/客群不得继续粘附；否则“健康度后问
+        # 大区净收入”会被上一轮 DAG 意图污染。
+        has_explicit_grounding = bool(
+            self.index.match_metric_mentions(request.query)
+            or self.index.match_dimension_mentions(request.query)
+        )
+        slots = _inherit_follow_up_intent(
+            slots,
+            step1.step1.is_follow_up,
+            step1.step1.inheritance_security_verified,
+            request.previous_result,
+            allow_inheritance=not has_explicit_grounding,
+        )
 
         grounding = run_step3(slots, security=security, index=self.index)
         grounding, slots = _apply_scope_answer(grounding, slots, request.clarification_answers or {})
@@ -124,8 +136,12 @@ def _inherit_follow_up_intent(
     is_follow_up: bool,
     inheritance_verified: bool,
     previous: IntentPipelineResult | None,
+    *,
+    allow_inheritance: bool = True,
 ) -> Step2IntentSlots:
     if not (is_follow_up and inheritance_verified and previous is not None):
+        return slots
+    if not allow_inheritance:
         return slots
     if slots.raw_weight_adjustments:
         return slots
