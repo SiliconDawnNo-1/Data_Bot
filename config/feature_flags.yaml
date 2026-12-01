@@ -9,14 +9,14 @@ schema_version: "3.0"
 # 1. 运行时部署 Profile 定义
 runtime_profiles:
   local_lite:
-    description: "v1 ARM64 Mac / 单机 OrbStack 日常开发默认配置 (~4.3 GB RAM)"
-    olap_engine: "clickhouse_24_8"
+    description: "v1 唯一本地端到端 Profile (CambriX: PG18+Redis 8.12+Doris 4.1.5+MySQL 8.4 LTS+Gravitino 1.3.1, ~4 GB; 与生产 Doris-first 同构)"
+    olap_engine: "doris_fe_be_single"
     enable_dsh_gateway_shell: false
     kv_adapter: "RedisHashKvAdapter"
     graph_adapter: "PgAdjacencyGraphAdapter"
     scheduler_adapter: "PgCronSchedulerAdapter"
   local_doris:
-    description: "v1 x86_64 / CI 全真 Doris 方言、Workload Group 与 Async MV 验证配置 (~7.3 GB RAM)"
+    description: "v1 x86_64 / CI 全真 Doris 方言、Workload Group 与 Async MV 验证配置 (~7.3 GB RAM; 同一 Doris 镜像的资源放大档)"
     olap_engine: "doris_fe_be_single"
     enable_dsh_gateway_shell: false
     kv_adapter: "RedisHashKvAdapter"
@@ -28,7 +28,7 @@ runtime_profiles:
     forbid_dsh_semantic_routing: true
     forbid_dsh_cross_user_batching: true
   prod_doris_first:
-    description: "Phase 1-2 生产单主力引擎配置 (Apache Doris 集群 + PG 16 + Redis 7 + Gravitino 1.0)"
+    description: "Phase 1-2 生产单主力引擎配置 (Apache Doris 集群 + PG 18 + Redis 8 + Gravitino 1.3)"
     olap_engine: "doris_prod_cluster"
     enable_dsh_gateway_shell: false
 
@@ -66,7 +66,7 @@ extensions:
     plugin_id: "P1"
     spi_protocol: "MemoryProvider"
     wave: 2
-    enabled: false                           # Wave 2 开启
+    enabled: true                            # Wave 2 已交付（M5）
     mount_points: ["Hook_PreStep1", "Event_QueryExecuted", "Event_PartitionReady", "Event_UserSecurityContextChanged"]
     timeout_ms: 50
     failure_policy: "FAIL_OPEN"
@@ -83,7 +83,7 @@ extensions:
     plugin_id: "P4"
     spi_protocol: "KpiLaunchpadService"
     wave: 2
-    enabled: false                           # Wave 2 开启
+    enabled: true                            # Wave 2 已交付（M5）
     mount_points: ["REST_KpiCards", "Event_PartitionReady", "Event_OntologyOrRuleChanged"]
     timeout_ms: 100
     failure_policy: "ISOLATED"
@@ -93,7 +93,7 @@ extensions:
     plugin_id: "P6"
     spi_protocol: "SnapshotScheduler"
     wave: 2
-    enabled: false                           # Wave 2 开启
+    enabled: true                            # Wave 2 已交付（M5）
     mount_points: ["AsyncWorker_Scheduler", "Event_PartitionReady", "Event_UserSecurityContextChanged"]
     timeout_ms: 0                            # 异步作业
     failure_policy: "ASYNC_ISOLATED"
@@ -106,7 +106,7 @@ extensions:
     plugin_id: "P7"
     spi_protocol: "CorrectionApprover"
     wave: 2
-    enabled: false                           # Wave 2 开启
+    enabled: true                            # Wave 2 已交付（M5）
     mount_points: ["Hook_PreStep3", "REST_CorrectionsAndApprovals"]
     timeout_ms: 50
     failure_policy_read: "FAIL_OPEN"
@@ -120,7 +120,7 @@ extensions:
     plugin_id: "P2"
     spi_protocol: "SkillRegistry"
     wave: 3
-    enabled: false                           # Wave 3 开启 (v1 Stage A 可单独开单测)
+    enabled: true                            # Wave 3 已交付（M6）
     mount_points: ["Hook_PostStep2"]
     timeout_ms: 150                          # 路由超时
     failure_policy: "FAIL_OPEN"
@@ -134,7 +134,9 @@ extensions:
     plugin_id: "P5"
     spi_protocol: "InsightClusterer"
     wave: 3
-    enabled: false                           # Wave 3 开启
+    enabled: false                           # M6：检测/聚类/反疲劳内核与 SPI 已交付；
+                                             # 定时 worker、真实序列/用量数据源与 PG 触达账本
+                                             # 由 Stage C 运维接入后再开启（避免空转假能力）
     mount_points: ["AsyncWorker_Clustering", "Event_QueryExecuted", "Event_KpiSnapshotMaterialized"]
     timeout_ms: 0                            # 纯异步
     failure_policy: "ASYNC_ISOLATED"
@@ -146,3 +148,19 @@ extensions:
       max_daily_digest_per_user: 1
       max_weekly_push_per_user: 3
       dedup_same_root_hours: 72
+
+# 4. LLM 推理层路由（密钥只经环境变量注入，严禁写入本文件、代码或文档）
+#    v1 全部三处调用统一走 OpenAI 兼容网关 + deepseek-v4.1-flash（Strict JSON Schema）。
+#    各车道 LLM 调用次数上限见 config/guardrails.yaml → lanes.*.max_llm_calls（不在此重复定义）。
+llm:
+  provider: "OPENAI_COMPATIBLE"
+  base_url: "https://opencode.ai/zen/go/v1"
+  api_key_env: "DATABOT_LLM_API_KEY"
+  models:
+    stage_a_slot_extraction: "deepseek-v4.1-flash"
+    stage_b_conditional_binding: "deepseek-v4.1-flash"
+    business_narrative: "deepseek-v4.1-flash"
+  structured_output_mode: "JSON_SCHEMA_STRICT"
+  forbid_llm_arithmetic: true          # 严禁 LLM 口算任何统计数值
+  forbid_cross_user_batching: true     # 严禁跨用户合批 Prefill
+  timeout_ms: 12000

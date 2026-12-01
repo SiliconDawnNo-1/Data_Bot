@@ -1,0 +1,72 @@
+[project]
+name = "databot-engine"
+version = "0.1.0"
+description = "Data_Bot v1 — 企业级智能问数 Data Agent 单内核 (Core Kernel + Pluggable Extensions)"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    # Web / 接入层
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sse-starlette>=2.1",
+    # 契约与配置
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0",
+    # 语义编译
+    "sqlglot>=25.0",
+    "pyarrow>=18.0",
+    # 数据访问
+    "asyncpg>=0.30",
+    "aiomysql>=0.2",
+    "cryptography>=43.0",
+    "redis>=5.2",
+    "httpx>=0.27",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+    "hypothesis>=6.115",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "types-pyyaml>=6.0",
+    "jsonschema>=4.23",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["services", "contracts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q --strict-markers"
+markers = [
+    "l1: 契约/属性/纯函数单测 (无 LLM / 无 DB, < 30s)",
+    "l2: 独立非循环 Oracle 分层准确率评测",
+    "l3: RT-01~RT-18 红队硬门禁",
+    "l4: 性能 / 并发 / Chaos",
+    "cambrix: 需要本地 CambriX 容器栈在线",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+src = ["services", "contracts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+ignore_missing_imports = true
+packages = ["services", "contracts"]

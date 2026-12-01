@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Data_Bot 智能问数工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d4ed8'/%3E%3Ctext x='16' y='22' font-family='system-ui' font-size='14' font-weight='700' text-anchor='middle' fill='white'%3EDB%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="rail" id="rail">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">DB</div>
+        <div>
+          <h1>Data_Bot</h1>
+          <p>可信智能问数工作台</p>
+        </div>
+      </div>
+
+      <section class="rail-block identity">
+        <div class="block-title">
+          <span>当前身份</span>
+          <span class="conn" id="conn-badge" data-state="connecting">连接中</span>
+        </div>
+        <label class="sr-only" for="user-select">切换测试身份</label>
+        <select id="user-select">
+          <option value="u_sales_east">u_sales_east · 华东销售</option>
+          <option value="u_sales_south">u_sales_south · 华南销售</option>
+          <option value="u_exec_ceo">u_exec_ceo · 高管全域</option>
+          <option value="u_fin_analyst">u_fin_analyst · 财务分析</option>
+        </select>
+        <div class="identity-card" id="identity-card">
+          <div class="kv"><span>部门</span><strong id="identity-dept">—</strong></div>
+          <div class="kv"><span>权限范围</span><strong id="identity-scope">—</strong></div>
+          <div class="kv"><span>密级</span><strong id="identity-clearance">—</strong></div>
+          <div class="kv"><span>Profile</span><strong id="identity-profile">—</strong></div>
+        </div>
+      </section>
+
+      <nav class="nav" id="nav" aria-label="工作台导航">
+        <button class="nav-item" data-view="chat" aria-current="page">
+          <span class="nav-icon" aria-hidden="true">问</span><span>智能问数</span>
+        </button>
+        <button class="nav-item" data-view="kpi">
+          <span class="nav-icon" aria-hidden="true">K</span><span>KPI 看板</span>
+        </button>
+        <button class="nav-item" data-view="skills">
+          <span class="nav-icon" aria-hidden="true">技</span><span>认证技能</span>
+        </button>
+        <button class="nav-item" data-view="subscriptions">
+          <span class="nav-icon" aria-hidden="true">订</span><span>订阅快照</span>
+        </button>
+        <button class="nav-item" data-view="governance">
+          <span class="nav-icon" aria-hidden="true">治</span><span>纠偏治理</span>
+        </button>
+      </nav>
+
+      <section class="rail-block">
+        <div class="block-title"><span>已启用能力</span></div>
+        <div class="chips" id="intent-chips"></div>
+        <div class="chips subtle" id="extension-chips"></div>
+      </section>
+
+      <section class="rail-block memory-block">
+        <div class="block-title">
+          <span>最近关注</span>
+          <button class="link-button" id="prewarm-button" type="button">预热</button>
+        </div>
+        <div class="memory-list" id="memory-list">
+          <p class="muted tiny">加载个人记忆…</p>
+        </div>
+      </section>
+
+      <footer class="rail-foot">
+        <label class="date-field">
+          <span>基准日</span>
+          <input type="date" id="reference-date" value="2026-11-15" />
+        </label>
+        <div class="foot-actions">
+          <button class="button ghost small" id="demo-button" type="button">一键演示</button>
+          <button class="button ghost small" id="clear-button" type="button">清空会话</button>
+        </div>
+        <p class="tiny muted">演示数据锚定 2026-11；生产环境由服务端注入基准日。</p>
+      </footer>
+    </aside>
+
+    <main class="stage" id="stage">
+      <header class="stage-head">
+        <div>
+          <h2 id="view-title">智能问数</h2>
+          <p id="view-subtitle">白盒推导、澄清与数字凭证，一条可复核的问数链路。</p>
+        </div>
+        <div class="stage-actions">
+          <button class="button ghost small inspector-toggle" id="inspector-toggle" type="button">诊断面板</button>
+        </div>
+      </header>
+
+      <section class="view" id="view-chat" data-view="chat">
+        <div class="thread-feed" id="thread-feed" aria-live="polite"></div>
+        <form class="composer" id="composer">
+          <label class="sr-only" for="query-input">输入业务问题</label>
+          <textarea id="query-input" rows="2" placeholder="例如：2026年10月各销售大区的净收入（Enter 发送，Shift + Enter 换行）"></textarea>
+          <div class="composer-side">
+            <button class="button primary" id="send-button" type="submit">发送</button>
+            <span class="composer-hint" id="composer-hint">Enter 发送 · ⌘/Ctrl + K 聚焦</span>
+          </div>
+        </form>
+      </section>
+
+      <section class="view" id="view-kpi" data-view="kpi" hidden>
+        <div class="view-toolbar">
+          <button class="button small" id="kpi-refresh-all" type="button">刷新全部</button>
+        </div>
+        <div class="card-grid" id="kpi-grid"></div>
+      </section>
+
+      <section class="view" id="view-skills" data-view="skills" hidden>
+        <div class="view-toolbar">
+          <button class="button small" id="skills-reload" type="button">重新加载</button>
+        </div>
+        <div class="card-grid skills-grid" id="skills-grid"></div>
+      </section>
+
+      <section class="view" id="view-subscriptions" data-view="subscriptions" hidden>
+        <div class="view-toolbar">
+          <button class="button small" id="subscriptions-reload" type="button">重新加载</button>
+        </div>
+        <div class="stack" id="subscriptions-list"></div>
+      </section>
+
+      <section class="view" id="view-governance" data-view="governance" hidden>
+        <div class="view-toolbar">
+          <button class="button small" id="governance-reload" type="button">重新加载</button>
+        </div>
+        <div class="governance-layout">
+          <div class="stack" id="rules-list"></div>
+          <aside class="approval-panel" id="approval-panel">
+            <h3>晋升审批</h3>
+            <p class="muted tiny">提名后在下方查看审批单。门禁通过且四眼签发完成后才会全局生效。</p>
+            <label class="field">
+              <span>审批单 ID</span>
+              <input id="approval-id" placeholder="appr_…" />
+            </label>
+            <div class="button-row">
+              <button class="button small" id="approval-gates" type="button">运行门禁</button>
+              <button class="button small" id="approval-signoff" type="button">四眼签发</button>
+              <button class="button small danger" id="approval-rollback" type="button">回滚</button>
+            </div>
+            <div class="result-block" id="approval-result">等待操作…</div>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <aside class="inspector" id="inspector" aria-label="运行诊断面板">
+      <div class="inspector-head">
+        <div>
+          <h2>运行诊断</h2>
+          <p class="muted tiny">白盒推导、Gate 校验与凭证</p>
+        </div>
+        <button class="icon-button inspector-close" id="inspector-close" type="button" aria-label="关闭诊断面板">×</button>
+      </div>
+      <div class="inspector-body" id="inspector-body"></div>
+    </aside>
+  </div>
+
+  <div class="scrim" id="scrim" hidden></div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="modal-head">
+        <div>
+          <h3 id="modal-title">步级纠偏</h3>
+          <p class="muted tiny">把业务习惯固化为结构化规则；不能弱化权限、软删与风控过滤。</p>
+        </div>
+        <button class="icon-button" id="modal-close" type="button" aria-label="关闭">×</button>
+      </header>
+      <div class="modal-body">
+        <div class="form-grid">
+          <label class="field">
+            <span>纠偏步骤</span>
+            <select id="correction-step"></select>
+          </label>
+          <label class="field">
+            <span>纠偏类型</span>
+            <select id="correction-type">
+              <option value="FILTER_BINDING_FIX">过滤绑定修正</option>
+              <option value="ALIAS_FIX">别名修正</option>
+              <option value="DEFAULT_WINDOW_FIX">默认时间窗修正</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>目标短语</span>
+          <input id="correction-phrase" placeholder="例如：上月 / 华东 / 客诉" />
+        </label>
+        <label class="field">
+          <span>纠正为（结构化补丁模板）</span>
+          <select id="correction-template">
+            <option value="ALIAS_FIX">别名：上月 → 2026-10</option>
+            <option value="DEFAULT_WINDOW_FIX">时间窗：最近 → 2026-11-01 ~ 2026-11-15</option>
+            <option value="FILTER_BINDING_FIX">过滤：华东 → CN_EAST</option>
+            <option value="custom">自定义 JSON</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>补丁 JSON</span>
+          <textarea id="correction-patch" rows="7" spellcheck="false"></textarea>
+        </label>
+        <label class="field">
+          <span>理由</span>
+          <input id="correction-rationale" placeholder="为什么需要这次纠偏（会写入审计日志）" />
+        </label>
+        <p class="callout" id="correction-safety">
+          安全红线：补丁不得删除或弱化 region / is_deleted / risk_fraud_flag 等受保护字段；
+          违规会被 FAIL_CLOSED 拒绝并记录审计。
+        </p>
+        <pre class="result-block" id="correction-result" hidden></pre>
+      </div>
+      <footer class="modal-foot">
+        <button class="button ghost" id="correction-cancel" type="button">取消</button>
+        <button class="button primary" id="correction-submit" type="button">提交个人纠偏</button>
+      </footer>
+    </div>
+  </div>
+
+  <script src="./vendor/echarts.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

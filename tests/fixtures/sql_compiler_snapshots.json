@@ -1,0 +1,50 @@
+{
+  "bridge": {
+    "dialect": "doris",
+    "sql_sha256": "a2115069664367cdee4fa293f9d9e5fed2f054c0659fc16a6033a0cc8285c11e"
+  },
+  "finance_nov_not_ready": {
+    "dialect": "doris",
+    "sql_sha256": "e2752ed14bfd5c0aaafec91610220596e5c9ae192054a08df79068354347cbb2"
+  },
+  "health_baseline": {
+    "dialect": "doris",
+    "sql_sha256": "b7214bf2eb45c7815130deb3db5929e6e3e77a29a59c38a3fe77fdd397dac3c8"
+  },
+  "health_baseline_mysql": {
+    "dialect": "mysql",
+    "sql_sha256": "d89642c5378c1b2015ccf357e7bcb6a0bb5df58389ded5997a602d196d1bc6a4"
+  },
+  "health_what_if": {
+    "dialect": "doris",
+    "sql_sha256": "a2203a08cee8b5514f1714584c949e67119cfc4d5f391a8909fbcdb3b9dbc34e"
+  },
+  "inventory_snapshot": {
+    "dialect": "doris",
+    "sql_sha256": "7733a98a4905342bae016f5931e2385666e8bfa7c945017cb7503ef3a44c1ec4"
+  },
+  "multi_domain_oct": {
+    "dialect": "doris",
+    "sql_sha256": "7082ba63036a9b9fc68c0987a38381bafd5d5e92eddd08fb322c3661d30a2ec9"
+  },
+  "payment_grouped_region": {
+    "dialect": "doris",
+    "sql_sha256": "0edbfcfa0009921553cb5d2bcd8f7e68465cc2070be7d0b5bef570f85e251f04"
+  },
+  "sales_all": {
+    "dialect": "doris",
+    "sql_sha256": "1eaa695dc34f44f76282186eb8a2d130729c306297c909e235c661def74411e2"
+  },
+  "sales_east": {
+    "dialect": "doris",
+    "sql_sha256": "9b5fb9c21ad8d032b6e59586b2136417712e704a9fbf7053adf973d45b32926c"
+  },
+  "sales_grouped_region": {
+    "dialect": "doris",
+    "sql_sha256": "a6218f1d87b8d34a79fde5fcbc1510454c5b7043f1bb880383531717546fe4e9"
+  },
+  "sales_yoy": {
+    "dialect": "doris",
+    "sql_sha256": "b1cd5fe222bd3e785c06c5bad75fdb06f1633cdc3631f270dad92400c449cc4d"
+  }
+}

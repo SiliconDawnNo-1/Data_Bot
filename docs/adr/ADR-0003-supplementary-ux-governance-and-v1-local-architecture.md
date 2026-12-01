@@ -1,5 +1,7 @@
 # ADR-0003：Data_Bot 用户体验增强、治理闭环、可插拔扩展与 v1 本地可验证架构规范
 
+> **组件基线更新（2026-12-01）**：本文中的 PG 16 / Redis 7 / MySQL 8.0 / Doris 3.0 / Gravitino 1.0 / Python 3.11 等版本表述保留为历史评审时点；当前组件基线已由 [`ADR-0004`](ADR-0004-component-baseline-upgrade-2026-12.md) 升级。架构裁决本身不变。
+
 | 项目 | 内容 |
 | :--- | :--- |
 | **状态** | `Accepted & Merged into v3.0 Baseline`（2026-11-30 已与 `ADR-0002` 一并全量合入主架构文档、配置与 DDL 真源） |

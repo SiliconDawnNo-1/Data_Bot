@@ -5,3 +5,24 @@
 __pycache__/
 node_modules/
 .env
+
+# CambriX 本地二进制依赖（从镜像提取，不入库）
+deploy/orbstack/gravitino/libs/*.jar
+
+# Python / uv
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# 由 determinist ic seed 脚本生成，可随时重放
+tests/fixtures/oracle_ground_truth.json
+
+# L2 评测集与报告（由确定性 seed 工厂重放生成）
+tests/fixtures/l2_eval_questions.json
+artifacts/

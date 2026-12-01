@@ -189,7 +189,7 @@ nodes:
 
 ### Q10：【确定性 Host FSM 与上下文隔离】如何消灭三语言运行态脑裂、跨用户污染与沙箱旁路？
 
-1. **单一 Python 3.11+ 模块化单体核心（修复 P1-2 / 3.3）**：
+1. **单一 Python 3.13+ 模块化单体核心（修复 P1-2 / 3.3）**：
    - 统一收归 Python 单进程模块化架构（消除旧文档 Node 22 TS vs Python/Rust 矛盾），进程内零拷贝传递 PyArrow，原生 `asyncio` 取消句柄直通引擎 `KILL QUERY`；`deepseek-harness` 仅作为可选极薄 IM/Web 接入壳（`--profile with-dsh`），严禁跨安全域合批 Prefill 与跳过意图重分类的盲目 Thread 钉死。
 2. **入口上下文与大结果集严格隔离（修复 P0-4）**：
    - 多轮 Blackboard 继承强校验 `prev.user_id == curr.user_id AND prev.rls_scope_hash == curr.rls_scope_hash`（覆盖 `RT-03`）。

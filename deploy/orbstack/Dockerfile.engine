@@ -1,0 +1,34 @@
+# ============================================================================
+# databot-engine — 第 6 个可选服务（Python 3.13 模块化单体 + Web 工作台）
+# 构建: docker compose -f deploy/orbstack/docker-compose.cambrix.yml --profile engine up -d --build
+# 说明: 运行时只依赖同 Compose 网络内的 PG / Redis / MySQL / Doris / Gravitino；
+#       LLM 密钥只经 DATABOT_LLM_API_KEY 注入，绝不写入镜像。
+# ============================================================================
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DATABOT_ROOT=/app
+
+WORKDIR /app
+
+# 只装运行时依赖（无编译期 C 扩展；pyarrow / cryptography / aiomysql 均有 arm64 wheel）
+COPY pyproject.toml README.md ./
+COPY contracts ./contracts
+COPY services ./services
+COPY schemas ./schemas
+COPY config ./config
+COPY web_console ./web_console
+
+RUN pip install --no-cache-dir . \
+    && useradd --create-home --uid 10001 databot
+
+USER databot
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=15s --timeout=5s --retries=10 --start-period=20s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+
+CMD ["python", "-m", "services"]

@@ -14,7 +14,7 @@ primary_online_engine: "doris_prod_01"
 
 # 1. 统一业务实体对象 (Ontology Entities)
 entities:
-  - entity_uri: "entity://enterprise/customer"
+  - entity_uri: "entity://executive_cross_domain/customer"
     domain_id: "executive_cross_domain"
     cn_name: "企业客户/商户"
     primary_key_semantic: "customer_uid"
@@ -51,7 +51,7 @@ dimensions_and_segments:
     dim_code: "sales_region"
     cn_name: "销售大区"
     domain_id: "sales"
-    entity_uri: "entity://enterprise/customer"
+    entity_uri: "entity://executive_cross_domain/customer"
     dim_type: "CATEGORICAL"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
     physical_expr: "region_code"
@@ -59,32 +59,51 @@ dimensions_and_segments:
     cardinality_tier: "LOW_LE_50K"
     value_index_enabled: true
     rls_protected_column: true
+    synonyms: ["大区", "区域", "地区"]
     business_definition: "销售大区编码（如 CN_EAST=华东大区, CN_SOUTH=华南大区），支持 AS_WAS 历史拉链回溯"
 
   - dim_uri: "dim://sales/industry_lvl1"
     dim_code: "industry_lvl1"
     cn_name: "一级行业"
     domain_id: "sales"
-    entity_uri: "entity://enterprise/customer"
+    entity_uri: "entity://executive_cross_domain/customer"
     dim_type: "CATEGORICAL"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
     physical_expr: "industry_lvl1_code"
     temporal_join_policy: "AS_WAS"
     cardinality_tier: "LOW_LE_50K"
     value_index_enabled: true
+    synonyms: ["行业", "一级行业"]
     business_definition: "内部一级行业编码（如 IND_BEAUTY_04=化妆品及个护，简称'美妆'）"
+
+  # 2.1b 品牌维度 (TRAP-06：物理枚举 "Apple Inc." 与业务口语 "苹果" 零幻觉链接)
+  - dim_uri: "dim://sales/brand"
+    dim_code: "brand"
+    cn_name: "品牌"
+    domain_id: "sales"
+    entity_uri: "entity://executive_cross_domain/customer"
+    dim_type: "CATEGORICAL"
+    target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
+    physical_expr: "brand_name"
+    temporal_join_policy: "AS_WAS"
+    cardinality_tier: "MEDIUM_LE_500K"
+    value_index_enabled: true
+    rls_protected_column: false
+    synonyms: ["品牌", "brand"]
+    business_definition: "客户签约品牌名称（如 Apple Inc.=苹果），支持 AS_WAS 历史拉链回溯"
 
   # 2.2 销售部定义的“核心客户”
   - dim_uri: "dim://sales/core_customer"
     dim_code: "core_customer"
     cn_name: "核心客户"
     domain_id: "sales"
-    entity_uri: "entity://enterprise/customer"
+    entity_uri: "entity://executive_cross_domain/customer"
     dim_type: "PREDEFINED_SEGMENT_FILTER"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dim/dim_enterprise_customer_scd2"
     grain_columns: ["customer_id", "eff_start_dt"]
     snapshot_alignment_policy: "AS_WAS_SCD2_HALF_OPEN"
     value_index_enabled: false
+    synonyms: ["核心客户", "客群", "大客户"]
     filter_expression_json:
       node_type: "AND"
       children:
@@ -101,7 +120,7 @@ dimensions_and_segments:
     dim_code: "core_customer"
     cn_name: "核心客户"
     domain_id: "monetization"
-    entity_uri: "entity://enterprise/customer"
+    entity_uri: "entity://executive_cross_domain/customer"
     dim_type: "PREDEFINED_SEGMENT_FILTER"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_ad_advertiser_30d"
     grain_columns: ["advertiser_id", "stat_date"]
@@ -122,7 +141,7 @@ dimensions_and_segments:
     dim_code: "core_customer"
     cn_name: "核心客户"
     domain_id: "finance"
-    entity_uri: "entity://enterprise/customer"
+    entity_uri: "entity://executive_cross_domain/customer"
     dim_type: "PREDEFINED_SEGMENT_FILTER"
     target_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/ads/ads_fin_ar_ledger_m"
     grain_columns: ["customer_id", "accounting_period_month"]
@@ -152,6 +171,8 @@ metrics:
     time_dimension: "sign_date"
     partition_derivation_rule: "dt = DATE(sign_date)"
     not_ready_policy: "ABSTAIN_NULL"
+    privacy_class: "L2"
+    privacy_entity_key: "customer_id"
     mandatory_filters_json:
       node_type: "AND"
       children:
@@ -173,6 +194,28 @@ metrics:
       baseline_key: ["metric_uri", "grain", "filter_sig", "window_type", "seasonality_dow_dom"]
       max_zscore_drift: 4.0
       cold_start_min_points: 30
+
+  # 3.1b 客户回款额 (与 3.1 销售净收入构成 1:N 事实；RT-10① 对称预聚合 CTE 的独立事实)
+  - metric_uri: "metric://sales/payment_collected@v1"
+    metric_code: "payment_collected"
+    cn_name: "客户回款额"
+    domain_id: "sales"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "ADDITIVE"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dwd/dwd_contract_payment_di"
+    engine_id: "doris_prod_01"
+    time_dimension: "pay_date"
+    partition_derivation_rule: "pay_date = pay_date"
+    not_ready_policy: "ABSTAIN_NULL"
+    privacy_entity_key: "customer_id"
+    mandatory_filters_json:
+      node_type: "AND"
+      children: []
+    measure_expression: "SUM(COALESCE(pay_amount, 0.0))"
+    business_formula_doc: "客户回款额 = 合同维度逐笔回款金额求和（严禁与合同表直接 Join，否则触发 1:N×1:M 扇出）"
+    negative_evidence:
+      - "非签约合同额口径（属销售净收入）"
+    sanity_bounds: { allow_negative_adjustment: false, max_zscore_drift: 4.0, cold_start_min_points: 30 }
 
   # 3.2 商业化部“净收入” (已物理共置 Doris，消除 Doris<->CK 跨引擎撕裂，统一减返点符号)
   - metric_uri: "metric://monetization/net_revenue@v2"
@@ -219,6 +262,8 @@ metrics:
     engine_id: "doris_prod_01"
     time_dimension: "accounting_period_month"
     partition_derivation_rule: "stat_month = accounting_period_month"
+    privacy_class: "L3"
+    privacy_entity_key: "period_id"
     readiness_check:
       require_partition_lock_status: "LOCKED"
       on_not_ready: "ABSTAIN_NULL"           # 严禁因 audit_status='LOCKED' 滤出 0 行而展示 0
@@ -358,9 +403,31 @@ metrics:
     business_formula_doc: "按会计准则对逾期应收账款计提的当期坏账准备金额"
     sanity_bounds: { allow_negative_adjustment: true, max_zscore_drift: 4.0, cold_start_min_points: 30 }
 
+  # 3.5 半可加库存指标 (TRAP-03：跨期 SUM 精确膨胀 30x，必须末日期末快照)
+  - metric_uri: "metric://sales/sku_inventory_units@v1"
+    metric_code: "sku_inventory_units"
+    cn_name: "期末库存件数"
+    domain_id: "sales"
+    certification_tier: "TIER_A_CERTIFIED"
+    additivity: "SEMI_ADDITIVE"
+    semi_additive_policy: "REQUIRE_PERIOD_END_SNAPSHOT"
+    source_dataset: "gravitino://enterprise_prod_metalake/doris_catalog/dws/dws_sku_inventory_d"
+    engine_id: "doris_prod_01"
+    time_dimension: "stat_date"
+    partition_derivation_rule: "stat_date = stat_date"
+    not_ready_policy: "ABSTAIN_NULL"
+    mandatory_filters_json:
+      node_type: "AND"
+      children: []
+    measure_expression: "SUM(COALESCE(stock_units, 0))"
+    business_formula_doc: "期末库存件数 = 查询窗口最后一天的日末库存快照（半可加指标，严禁跨日 SUM 后当作库存总量）"
+    negative_evidence:
+      - "非期间累计出库量（累计口径需按每日变动量而非日末存量求和）"
+    sanity_bounds: { allow_negative_adjustment: false, max_zscore_drift: 4.0, cold_start_min_points: 30 }
+
 # 4. 跨部门口径自动对账桥 (修正权责发生制会计恒等式 + 残差强校验)
 reconciliation_bridges:
-  - bridge_id: "bridge://enterprise/net_revenue_sales_to_finance@v1"
+  - bridge_id: "bridge://finance/net_revenue_sales_to_finance@v1"
     concept_name: "销售签约净收入至财务确认净收入标准权责对账桥"
     left_metric: "metric://sales/net_revenue@v1"
     right_metric: "metric://finance/net_revenue@v1"
@@ -395,3 +462,13 @@ reconciliation_bridges:
       4. (-) 价税分离销项增值税扣减：-{{vat_val}}；
       5. (-) 逾期应收账款坏账准备计提：-{{bad_debt_val}}；
       6. (±) 未解释残差 (Unexplained Residual)：{{residual_val}}（占比 {{residual_pct}}，校验阈值 <= 0.1%）。
+
+# 5. 枚举值零幻觉链接词典 (Value Linker 唯一真源：业务口语 -> 物理枚举，禁止 LLM 自由编造)
+value_dictionary:
+  - { field: "industry_lvl1_code", value: "IND_BEAUTY_04", cn_name: "化妆品及个护", synonyms: ["美妆", "化妆品", "个护"], domain_id: "sales" }
+  - { field: "industry_lvl1_code", value: "IND_DIGITAL_01", cn_name: "数码家电", synonyms: ["数码", "家电"], domain_id: "sales" }
+  - { field: "industry_lvl1_code", value: "IND_FOOD_02", cn_name: "食品饮料", synonyms: ["食品", "饮料"], domain_id: "sales" }
+  - { field: "brand_name", value: "Apple Inc.", cn_name: "苹果", synonyms: ["苹果", "Apple", "apple"], domain_id: "sales" }
+  - { field: "region_code", value: "CN_EAST", cn_name: "华东大区", synonyms: ["华东", "东区"], domain_id: "sales" }
+  - { field: "region_code", value: "CN_SOUTH", cn_name: "华南大区", synonyms: ["华南", "南区"], domain_id: "sales" }
+  - { field: "merchant_tier", value: "KA", cn_name: "KA 客户", synonyms: ["KA", "关键客户"], domain_id: "sales" }

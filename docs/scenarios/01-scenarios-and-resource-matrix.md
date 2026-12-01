@@ -107,9 +107,9 @@
 
 | 引擎类型 | 接入阶段 | 物理特性与 Green Zone | 严禁的 Red Zone（物理隐患） | v3.0 强制工程护栏（对齐 `config/guardrails.yaml`） |
 | :--- | :---: | :--- | :--- | :--- |
-| **Apache Doris 2.1/3.0** | **Phase 1–2 唯一在线主力** | MPP 列存、星型/Colocate Join 强、Async MV、Short-Circuit 点查 | MoW 高频写与高 QPS 读同节点触发 `-235`；Async MV 禁 `ALTER`/禁窗口改写、改写失效静默回扫 DWD；无 GC 僵尸 MV 打爆 Compaction | 按车道同时下发 `workload_group` + Session `exec_mem_limit` + `query_timeout` + 启用 Disk Spill；**读写分离 Resource Tag**；MV 改写失效触发熔断；单底表 MV $\le 10$ + 30 天零命中 GC。 |
-| **ClickHouse 24.8** | **v1 本地 ARM64 默认** / Phase 3 宽表 | 单大宽表向量化极速、原生 ARM64 仅 ~1GB、`windowFunnel`/Bitmap 强 | 多表大 Join 易 `MEMORY_LIMIT_EXCEEDED`；漏 `GLOBAL JOIN` 引分片风暴、加 `GLOBAL JOIN` 致协调节点 OOM；开 `join_use_nulls=1` 拖慢向量化 | v1 本地作同构 OLAP（Doris 方言由 SQLGlot 双目标快照单测 100% 守卫）；生产 Phase 3 限 $\le 2$ 表宽表漏斗/行为分析。 |
-| **MySQL 8.0**（只读从库） | **Phase 1（仅点查）** | 行存事务库、主键/唯一索引点查毫秒级 | 任何分析型 `GROUP BY`、多表大 Join、扫描 $> 10^5$ 行、基于 MySQL JDBC Catalog 建高频 Async MV | **严禁直连主库**；扫描 $> 10^5$ 行硬熔断；所有分析明细（如客诉工单、预算表）经 **Flink CDC 入 Doris**。 |
+| **Apache Doris 4.1.5** | **Phase 1–2 唯一在线主力** | MPP 列存、星型/Colocate Join 强、Async MV、Short-Circuit 点查 | MoW 高频写与高 QPS 读同节点触发 `-235`；Async MV 禁 `ALTER`/禁窗口改写、改写失效静默回扫 DWD；无 GC 僵尸 MV 打爆 Compaction | 按车道同时下发 `workload_group` + Session `exec_mem_limit` + `query_timeout` + 启用 Disk Spill；**读写分离 Resource Tag**；MV 改写失效触发熔断；单底表 MV $\le 10$ + 30 天零命中 GC。 |
+| **ClickHouse** | **Phase 3+ 按需（v1 不引入）** | 单大宽表向量化极速、原生 ARM64 仅 ~1GB、`windowFunnel`/Bitmap 强 | 多表大 Join 易 `MEMORY_LIMIT_EXCEEDED`；漏 `GLOBAL JOIN` 引分片风暴、加 `GLOBAL JOIN` 致协调节点 OOM；开 `join_use_nulls=1` 拖慢向量化 | 生产 Phase 3 限 $\le 2$ 表宽表漏斗/行为分析；v1 本地统一由 Doris 4.1.5 同构验证，不引入第二引擎。 |
+| **MySQL 8.4 LTS**（只读从库） | **Phase 1（仅点查）** | 行存事务库、主键/唯一索引点查毫秒级 | 任何分析型 `GROUP BY`、多表大 Join、扫描 $> 10^5$ 行、基于 MySQL JDBC Catalog 建高频 Async MV | **严禁直连主库**；扫描 $> 10^5$ 行硬熔断；所有分析明细（如客诉工单、预算表）经 **Flink CDC 入 Doris**。 |
 | **Hive / Spark (Kyuubi) + Iceberg/Paimon** | **Phase 2–3（L3 异步批）** | PB 级高吞吐、任意复杂清洗 Shuffle、ACID Time-Travel | 在线同步阻塞等待；无分区键全表扫；高并发小 Spark App 占满 YARN/K8s | 全部 L3 走 `root.data_agent.adhoc` 队列（集群容量上限 15%）+ **Kerberos/Ranger 透传**；前台转异步任务卡片。 |
 | **Flink** | **Phase 1–2（仅流式写入）** | 分钟级流式增量状态计算 | 交互式即席查询海量冷数据 | 严格读写分离：仅作 CDC/流式写入 Doris（隔离写 Resource Tag）或 Paimon，不承接在线查询。 |
 | **HBase 2.x** | **Phase 3+（按需 SPI）** | LSM-Tree 按 RowKey 毫秒点查（v1 本地由 `RedisHashKvAdapter` 同构替代） | 全表 Scan、缺 RowKey 编码元数据、50 批高并发 BatchGet 打穿热 Region | 强制在控制面登记 `rowkey_encoder_spec`；仅暴露强类型 `BatchGet`（单批 $\le 1,000$，全局并发 $\le 4$）。 |

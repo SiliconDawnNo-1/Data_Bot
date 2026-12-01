@@ -47,6 +47,22 @@
         { "$ref": "#/$defs/CanonicalQueryPlan" }
       ],
       "description": "Step 5: 唯一可进入单趟 SQLGlot IR 编译器的强类型判别联合体计划；当且仅当 gate_decision == AUTO_LOCKED 时非空，且全部字段只能引用 Step 1 / Step 3 验证产出 ID"
+    },
+    "semantic_mentions": {
+      "type": "array",
+      "description": "Step 2 抽取出的全部语义元素；每个元素必须有 Step 3 绑定状态",
+      "items": { "$ref": "#/$defs/SemanticMention" }
+    },
+    "semantic_bindings": {
+      "type": "array",
+      "description": "每个 SemanticMention 的归宿：BOUND/UNBOUND/UNSUPPORTED/DEFAULTED",
+      "items": { "$ref": "#/$defs/SemanticBinding" }
+    },
+    "coverage_report": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/CoverageReport" }
+      ]
     }
   },
   "allOf": [
@@ -1133,6 +1149,72 @@
               { "$ref": "#/$defs/ReconciliationBridgePlan" }
             ]
           }
+        }
+      }
+    },
+    "SemanticMention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mention_id", "kind", "raw_text", "normalized_text"],
+      "properties": {
+        "mention_id": { "type": "string", "pattern": "^sm_[0-9]+$" },
+        "kind": {
+          "type": "string",
+          "enum": ["TIME", "METRIC", "DIMENSION", "SEGMENT", "FILTER", "HAVING", "ORDER", "GROUP"]
+        },
+        "raw_text": { "type": "string", "minLength": 1 },
+        "normalized_text": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "enum": ["RULE", "LLM", "SYSTEM"] },
+        "start": { "type": ["integer", "null"], "minimum": 0 },
+        "end": { "type": ["integer", "null"], "minimum": 0 },
+        "payload": { "type": "object" }
+      }
+    },
+    "SemanticBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mention_id", "status"],
+      "properties": {
+        "mention_id": { "type": "string", "pattern": "^sm_[0-9]+$" },
+        "status": {
+          "type": "string",
+          "enum": ["BOUND", "UNBOUND", "UNSUPPORTED", "DEFAULTED"]
+        },
+        "binding_ref": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "CoverageIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "raw_text", "action", "detail"],
+      "properties": {
+        "mention_id": { "type": ["string", "null"], "pattern": "^sm_[0-9]+$" },
+        "kind": {
+          "type": "string",
+          "enum": ["TIME", "METRIC", "DIMENSION", "SEGMENT", "FILTER", "HAVING", "ORDER", "GROUP"]
+        },
+        "raw_text": { "type": "string" },
+        "action": { "type": "string", "enum": ["CLARIFY", "OUT_OF_SCOPE"] },
+        "detail": { "type": "string" }
+      }
+    },
+    "CoverageReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mentions", "bindings", "issues"],
+      "properties": {
+        "mentions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SemanticMention" }
+        },
+        "bindings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SemanticBinding" }
+        },
+        "issues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CoverageIssue" }
         }
       }
     },
