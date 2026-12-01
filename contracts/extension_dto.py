@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contracts.events_and_sse import CertificationLevel, TableColumn
 from contracts.intent_dsl_v3 import CanonicalQueryPlan, MetricUri
+from contracts.receipt import VerifiableDataReceipt
+from contracts.security import DomainId
 
 
 class _Dto(BaseModel):
@@ -139,6 +141,7 @@ class DailyKpiSnapshotView(_Dto):
     subscription_id: str
     biz_date: str
     run_status: Literal["SUCCESS", "PARTIAL_NOT_READY", "FAILED"]
+    metric_uri: str | None = None
     metric_value: float | None = None  # PARTIAL_NOT_READY 时必须为 None
     watermark: str | None = None
 
@@ -188,17 +191,87 @@ class RollbackReceipt(_Dto):
     invalidated_metric_uris: tuple[MetricUri, ...] = ()
 
 
+# --------------------------------------------------------------------------
+# Core → Extension 查询执行结果（[P1]/[P4]/[P6] 复用 Core `compile_and_execute`）
+# --------------------------------------------------------------------------
+
+
+class ExtensionQueryResult(_Dto):
+    """Core 编译并执行一份存储 DSL 后的可验证结果（插件只读，不掌握凭证状态）。"""
+
+    receipt: VerifiableDataReceipt
+    columns: tuple[str, ...] = ()
+    rows: tuple[tuple[Any, ...], ...] = ()
+
+
+# --------------------------------------------------------------------------
+# [P6] SnapshotScheduler 订阅 CRUD（REST 与 SPI 共用）
+# --------------------------------------------------------------------------
+
+
+class KpiSubscriptionRequest(_Dto):
+    sub_name: str = Field(min_length=1, max_length=128)
+    domain_id: DomainId
+    subscribed_dsls: tuple[CanonicalQueryPlan, ...] = Field(min_length=1)
+    schedule_cron: str = Field(default="30 7 * * *", min_length=1, max_length=64)
+    attribution_enabled: bool = True
+    attribution_top_k: int = Field(default=5, ge=1, le=20)
+
+
+class KpiSubscriptionRecord(_Dto):
+    subscription_id: str
+    owner_user_id: str
+    sub_name: str
+    domain_id: str
+    status: Literal["ACTIVE", "PAUSED", "SUSPENDED_AUTH_REVOKED"]
+    schedule_cron: str
+
+
+# --------------------------------------------------------------------------
+# [P7] CorrectionApprover 提名晋升与安全审计
+# --------------------------------------------------------------------------
+
+
+class CorrectionNominationRequest(_Dto):
+    personal_rule_id: str
+    target_scope: Literal["TEAM", "GLOBAL"]
+    rationale: str = ""
+
+
+class CorrectionNominationRecord(_Dto):
+    approval_id: str
+    approval_state: str
+    target_scope: Literal["TEAM", "GLOBAL"]
+
+
+class CorrectionAuditEntry(_Dto):
+    audit_id: str
+    user_id: str
+    trace_id: str
+    decision: Literal[
+        "REJECTED_SAFETY", "ACCEPTED_PERSONAL", "NOMINATED", "PUBLISHED", "ROLLED_BACK"
+    ]
+    violation_code: str | None = None
+    created_at: str
+
+
 __all__ = [
     "ArrowTableMeta",
     "CompiledPresentationBundle",
+    "CorrectionAuditEntry",
+    "CorrectionNominationRecord",
+    "CorrectionNominationRequest",
     "CorrectionRuleRecord",
     "CorrectionSubmitRequest",
     "DailyKpiSnapshotView",
     "DispatchSummary",
+    "ExtensionQueryResult",
     "InsightCandidate",
     "KpiCardConfigRecord",
     "KpiCardConfigRequest",
     "KpiCardSnapshotView",
+    "KpiSubscriptionRecord",
+    "KpiSubscriptionRequest",
     "MemoryItem",
     "PersonalContextPack",
     "PlaybookExecutionPlan",

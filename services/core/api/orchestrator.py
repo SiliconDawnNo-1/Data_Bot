@@ -75,6 +75,8 @@ from services.core.verification_harness import GateFailure
 from .errors import ApiError
 
 _VIZ_EXTENSION = "ext_viz_trace"
+_MEMORY_EXTENSION = "ext_user_memory"
+_CORRECTION_EXTENSION = "ext_correction_gov"
 _WEIGHT_KEY_RE = re.compile(r"\b(w_[A-Za-z0-9_]+)\b")
 ColumnDataType = Literal["string", "int", "decimal", "date", "bool"]
 _logger = logging.getLogger(__name__)
@@ -271,6 +273,7 @@ class QueryOrchestrator:
         try:
             # 1) Blackboard：只在安全上下文可继承时喂给意图引擎（RT-03）
             previous = await self._load_previous(ctx)
+            memory_pack = await self._fetch_memory(ctx)
             begin = time.perf_counter()
             yield _trace_step(
                 trace_id=trace_id,
@@ -319,6 +322,7 @@ class QueryOrchestrator:
                     "step2": pipeline.step2_intent_slots.model_dump(mode="json"),
                     "step4_gate": gate.gate_decision,
                     "inheritance_security_verified": pipeline.step1_temporal_coref.inheritance_security_verified,
+                    "personal_context": _memory_summary(memory_pack),
                 },
                 editable=True,
             )
@@ -479,6 +483,14 @@ class QueryOrchestrator:
                     str(step.get("step_code")): step for step in viz.value.trace_steps if isinstance(step, dict)
                 }
 
+            # [P7] 生效纠偏规则（读 FAIL_OPEN）：仅让推导链可见 rule_id，绝不覆盖 Core 核验
+            correction_ids = await self._fetch_correction_rule_ids(
+                ctx, gate.locked_domain_id or ctx.security.primary_domain_id
+            )
+            if correction_ids:
+                receipt = receipt.model_copy(update={"applied_correction_ids": correction_ids})
+                final_receipt = receipt
+
             verify_payload: dict[str, Any] = {
                 "gate4_passed": gate4,
                 "certification": receipt.certification_level,
@@ -532,6 +544,7 @@ class QueryOrchestrator:
                 "spec_hash": receipt.spec_hash,
                 "result_hash": receipt.result_hash,
                 "engine_id": receipt.engine_id,
+                "applied_correction_ids": list(receipt.applied_correction_ids),
             }
             receipt_payload = {**_viz_payload(viz_steps, "RECEIPT"), **receipt_payload}
             yield _trace_step(
@@ -545,6 +558,7 @@ class QueryOrchestrator:
 
             # 领域事件是增强环输入（best-effort），在凭证帧之前发布以便降级可见
             await self._publish_event(ctx, pipeline, bundle, receipt)
+            await self._record_memory_signal(ctx, pipeline, bundle, receipt)
             if self._events.degraded:
                 extra_degradations.append(self._config.degradation_code("REDIS_UNAVAILABLE"))
                 receipt = receipt.with_degradation(self._config.degradation_code("REDIS_UNAVAILABLE"))
@@ -747,6 +761,86 @@ class QueryOrchestrator:
         )
 
     # ------------------------------------------------------------------
+    # 增强环钩子（FAIL_OPEN：失败只降级，绝不阻断主干）
+    # ------------------------------------------------------------------
+    async def _fetch_memory(self, ctx: QueryContext) -> Any:
+        max_tokens = self._extension_limit(_MEMORY_EXTENSION, "max_context_pack_tokens", 400)
+        try:
+            result = await self._registry.call(
+                _MEMORY_EXTENSION,
+                "fetch_context_pack",
+                ctx.security,
+                max_tokens=max_tokens,
+                fallback=None,
+            )
+        except (LookupError, AttributeError):
+            return None
+        return result.value if result.called else None
+
+    async def _fetch_correction_rule_ids(
+        self, ctx: QueryContext, domain_id: str
+    ) -> tuple[str, ...]:
+        try:
+            result = await self._registry.call(
+                _CORRECTION_EXTENSION,
+                "fetch_active_rules",
+                ctx.security,
+                domain_id,
+                policy="read",
+                fallback=(),
+            )
+        except (LookupError, AttributeError):
+            return ()
+        if not result.called or not result.value:
+            return ()
+        return tuple(str(rule.correction_id) for rule in result.value)
+
+    async def _record_memory_signal(
+        self,
+        ctx: QueryContext,
+        pipeline: IntentPipelineResult | None,
+        bundle: CompiledBundle,
+        receipt: VerifiableDataReceipt,
+    ) -> None:
+        if pipeline is None:
+            return
+        plan = pipeline.step5_canonical_dsl
+        if plan is None:
+            return
+        domain_id = (
+            pipeline.step4_disambiguation_gate.locked_domain_id
+            or ctx.security.primary_domain_id
+        )
+        event = {
+            "tenant_id": ctx.security.tenant_id,
+            "user_id": ctx.security.user_id,
+            "rls_scope_hash": ctx.security.rls_scope_hash,
+            "clearance": ctx.security.sensitivity_clearance,
+            "domain_id": domain_id,
+            "canonical_dsl_hash": bundle.canonical_dsl_hash,
+            "metric_uris": list(bundle.metric_uris),
+            "canonical_dsl": plan.model_dump(mode="json"),
+            "lane": receipt.lane,
+            "latency_ms": receipt.latency_ms,
+            "fsm_final_state": self._receipt_final_state(receipt),
+        }
+        try:
+            await self._registry.call(
+                _MEMORY_EXTENSION, "record_query_signal", event, fallback=None
+            )
+        except (LookupError, AttributeError):
+            return
+
+    def _extension_limit(self, name: str, key: str, default: int) -> int:
+        try:
+            extra = self._flags.extension(name).model_extra or {}
+        except KeyError:
+            return default
+        limits = extra.get("limits") or {}
+        value = limits.get(key, default)
+        return int(value) if isinstance(value, (int, float)) else default
+
+    # ------------------------------------------------------------------
     # FSM / 帧辅助
     # ------------------------------------------------------------------
     def _gate_final_state(self, gate_decision: str) -> str:
@@ -913,6 +1007,18 @@ def _viz_payload(viz_steps: dict[str, dict[str, Any]], step_code: str) -> dict[s
         return {}
     payload = step.get("technical_payload")
     return dict(payload) if isinstance(payload, dict) else {}
+
+
+def _memory_summary(pack: Any) -> dict[str, Any]:
+    """记忆上下文包的隔离可观测摘要（只暴露条目指纹，不外泄原始内容）。"""
+    if pack is None:
+        return {"items_count": 0, "kinds": [], "item_keys": []}
+    items = tuple(pack.items)
+    return {
+        "items_count": len(items),
+        "kinds": sorted({item.kind for item in items}),
+        "item_keys": [item.item_id for item in items],
+    }
 
 
 def _consume_task(task: asyncio.Task[Any]) -> None:

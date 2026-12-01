@@ -93,26 +93,31 @@ class PgUserDirectory:
 
     @staticmethod
     def _row_to_context(row: asyncpg.Record) -> UserSecurityContext:
-        scope = RlsOrgScope.model_validate(_as_json(row["rls_org_scope"]))
-        expected_hash = compute_rls_scope_hash(scope)
-        if str(row["rls_scope_hash"]) != expected_hash:
-            raise AuthError(
-                "ERR_SECURITY_CONTEXT_TAMPERED",
-                "服务端安全上下文哈希与机构范围不一致，拒绝建立会话",
-                http_status=401,
-            )
-        secondary = _secondary_domains(_as_json(row["secondary_domains"]))
-        override = row["default_domain_override"]
-        return UserSecurityContext.build(
-            tenant_id=str(row["tenant_id"]),
-            user_id=str(row["user_id"]),
-            primary_dept_id=str(row["primary_dept_id"]),
-            primary_domain_id=cast(DomainId, str(row["primary_domain_id"])),
-            secondary_domains=secondary,
-            default_domain_override=cast(DomainId, str(override)) if override is not None else None,
-            sensitivity_clearance=int(row["sensitivity_clearance"]),
-            rls_org_scope=scope,
+        return build_security_context_from_row(row)
+
+
+def build_security_context_from_row(row: asyncpg.Record) -> UserSecurityContext:
+    """``sys_user_context`` 行 → 不可篡改安全上下文（网关与计算期重验共用，DRY）。"""
+    scope = RlsOrgScope.model_validate(_as_json(row["rls_org_scope"]))
+    expected_hash = compute_rls_scope_hash(scope)
+    if str(row["rls_scope_hash"]) != expected_hash:
+        raise AuthError(
+            "ERR_SECURITY_CONTEXT_TAMPERED",
+            "服务端安全上下文哈希与机构范围不一致，拒绝建立会话",
+            http_status=401,
         )
+    secondary = _secondary_domains(_as_json(row["secondary_domains"]))
+    override = row["default_domain_override"]
+    return UserSecurityContext.build(
+        tenant_id=str(row["tenant_id"]),
+        user_id=str(row["user_id"]),
+        primary_dept_id=str(row["primary_dept_id"]),
+        primary_domain_id=cast(DomainId, str(row["primary_domain_id"])),
+        secondary_domains=secondary,
+        default_domain_override=cast(DomainId, str(override)) if override is not None else None,
+        sensitivity_clearance=int(row["sensitivity_clearance"]),
+        rls_org_scope=scope,
+    )
 
 
 def _secondary_domains(raw: object) -> tuple[DomainId, ...]:

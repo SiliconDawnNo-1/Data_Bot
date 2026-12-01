@@ -63,6 +63,8 @@ class ApiServices:
     feedback: FeedbackWriter
     flags: FeatureFlags | None = None
     profile: str = "local_lite"
+    #: 增强插件自带的 APIRouter（由组合根装配并注入，Core 不 import 扩展实现）
+    extension_routers: tuple[Any, ...] = ()
 
 
 def _services(request: Request) -> ApiServices:
@@ -124,6 +126,8 @@ def create_app(
 
     if services is not None:
         app.state.services = services
+        for router in services.extension_routers:
+            app.include_router(router)
 
     @app.exception_handler(ApiError)
     async def _api_error_handler(request: Request, exc: ApiError) -> JSONResponse:

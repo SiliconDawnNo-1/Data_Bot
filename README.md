@@ -74,3 +74,13 @@ curl -N -X POST http://127.0.0.1:8000/api/v1/chat/queries \
 
 其余端点：`GET /api/v1/workbench/bootstrap`、`POST /api/v1/executions/{trace_id}/cancel`、`POST /api/v1/executions/{trace_id}/feedback`；
 SSE 帧的 9 类封闭契约见 [`contracts/events_and_sse.py`](contracts/events_and_sse.py)。
+
+**Wave 2 增强环端点（M5 已交付，默认开启；关闭开关即 503 `ERR_EXTENSION_DISABLED`）**：
+
+- `[P1]` `POST /api/v1/memory/prewarm`、`GET /api/v1/memory/context-pack`
+- `[P4]` `GET|POST /api/v1/kpi-cards`、`POST /api/v1/kpi-cards/{card_id}/refresh`
+- `[P6]` `GET|POST /api/v1/subscriptions/kpi`、`POST /api/v1/subscriptions/kpi/{id}/run|backfill`、`GET /api/v1/subscriptions/kpi/{id}/snapshots?biz_date=`
+- `[P7]` `POST /api/v1/executions/{trace_id}/corrections`、`GET /api/v1/corrections/rules`、`POST /api/v1/corrections/rules/{rule_id}/nominate`、`POST /api/v1/corrections/approvals/{approval_id}/gates|signoff|rollback`
+
+插件只依赖 `services/core/spi/` 的 `Protocol`（含 Core 提供的 `QueryEngine`/`SecurityContextProvider`），
+REST 路由由组合根装配注入 `ApiServices.extension_routers`，Core 主干零反向依赖。

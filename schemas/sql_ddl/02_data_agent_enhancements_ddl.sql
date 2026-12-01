@@ -350,6 +350,24 @@ CREATE TABLE gov_correction_approval_flow (
 CREATE INDEX idx_gov_approval_queue
     ON gov_correction_approval_flow(tenant_id, target_domain_id, approval_state, created_at DESC);
 
+-- E3. [P7 Correction Gov] 纠偏安全审计日志 (拒绝/接受/提名/发布/回滚全链路可追溯)
+CREATE TABLE IF NOT EXISTS gov_correction_audit_log (
+    audit_id                   VARCHAR(64) PRIMARY KEY,
+    tenant_id                  VARCHAR(64) DEFAULT 'default' NOT NULL,
+    user_id                    VARCHAR(64) NOT NULL REFERENCES sys_user_context(user_id),
+    trace_id                   VARCHAR(64) NOT NULL,
+    step_id                    VARCHAR(64) NOT NULL,
+    decision                   VARCHAR(24) NOT NULL CHECK (
+                                   decision IN ('REJECTED_SAFETY', 'ACCEPTED_PERSONAL', 'NOMINATED', 'PUBLISHED', 'ROLLED_BACK')
+                               ),
+    violation_code             VARCHAR(64),
+    patch_json                 JSONB NOT NULL,
+    rationale                  TEXT NOT NULL DEFAULT '',
+    created_at                 TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+CREATE INDEX idx_corr_audit_user
+    ON gov_correction_audit_log(tenant_id, user_id, created_at DESC);
+
 -- ============================================================================
 -- Part 2: 分析库每日定时同步专用结果表 DDL (Apache Doris 4.1.5 生产 & ClickHouse Phase 3+ 参考；v1 不执行 ClickHouse 分支)
 -- ============================================================================

@@ -1,13 +1,15 @@
-"""组合根（Composition Root）：C1 API + C2 意图 + C3 编译器 + C5 网关 + Host FSM + [P3]。
+"""组合根（Composition Root）：C1 API + C2 意图 + C3 编译器 + C5 网关 + Host FSM + 7 大插件。
 
 这里是**唯一**允许同时 import ``services.core.*`` 与 ``services.extensions.*`` 的地方
 （DIP 静态检查只禁止 ``services/core/**`` 反向依赖扩展；组合根位于 ``services/`` 根目录，
-属于应用装配层）。插件实现始终通过 ``ExtensionRegistry`` 以 SPI 协议注入 Core。
+属于应用装配层）。插件实现始终通过 ``ExtensionRegistry`` 以 SPI 协议注入 Core，
+其自带 REST 路由由本组合根装配后注入 ``ApiServices.extension_routers``。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import asyncpg
 from fastapi import FastAPI
@@ -37,13 +39,40 @@ from services.core.host_fsm import (
     RedisStreamPublisher,
     RedisThreadBlackboard,
 )
+from services.core.identity import PgSecurityContextProvider
 from services.core.intent_engine import IntentEngine, OpenAiCompatibleSlotLlm
+from services.core.query_engine import CoreQueryEngine
 from services.core.runtime_settings import RuntimeSettings, runtime_settings
 from services.core.semantic_compiler import SemanticCompiler, default_catalog
 from services.core.spi.registry import ExtensionRegistry
+from services.extensions.ext_correction_gov import (
+    CorrectionGovernor,
+    PgApprovalRepository,
+    PgAuditRepository,
+    PgRuleRepository,
+)
+from services.extensions.ext_correction_gov import build_router as build_correction_router
+from services.extensions.ext_kpi_launchpad import KpiLaunchpad, PgKpiCardRepository
+from services.extensions.ext_kpi_launchpad import build_router as build_kpi_router
+from services.extensions.ext_kpi_scheduler import (
+    AiomysqlDorisSnapshotSink,
+    KpiScheduler,
+    PgSnapshotRepository,
+    PgSubscriptionRepository,
+)
+from services.extensions.ext_kpi_scheduler import build_router as build_scheduler_router
+from services.extensions.ext_user_memory import PgMemoryRepository, UserMemoryProvider
+from services.extensions.ext_user_memory import build_router as build_memory_router
 from services.extensions.ext_viz_trace import VizTraceCompiler
 
 LOCAL_PROFILES: frozenset[str] = frozenset({"local_lite", "local_doris"})
+
+
+def _limit(flags: FeatureFlags, name: str, key: str, default: int) -> int:
+    extra = flags.extension(name).model_extra or {}
+    limits = extra.get("limits") or {}
+    value = limits.get(key, default)
+    return int(value) if isinstance(value, (int, float)) else default
 
 
 def select_token_verifier(*, profile: str, override: TokenVerifier | None = None) -> TokenVerifier:
@@ -103,16 +132,60 @@ async def build_services(
     )
 
     registry = ExtensionRegistry(flags)
+    catalog = default_catalog()
+    compiler = SemanticCompiler(catalog=catalog)
+    gateway = ExecutionGateway(catalog=catalog, config=config)
+    query_engine = CoreQueryEngine(compiler=compiler, gateway=gateway, catalog=catalog)
+    security_provider = PgSecurityContextProvider(pool)
+
+    extension_routers: list[Any] = []
     if register_extensions:
         # 注册与开关解耦：开关打开即生效，关闭时 ExtensionRegistry 直接跳过调用
         registry.register("ext_viz_trace", VizTraceCompiler())
+
+        memory = UserMemoryProvider(
+            PgMemoryRepository(pool),
+            query_engine,
+            half_life_days=_limit(flags, "ext_user_memory", "half_life_days", 14),
+            max_context_tokens=_limit(flags, "ext_user_memory", "max_context_pack_tokens", 400),
+            watch_min_hits=_limit(flags, "ext_user_memory", "watch_template_min_hits_14d", 3),
+            prewarm_max_templates=_limit(flags, "ext_user_memory", "prewarm_max_templates_per_user", 5),
+            prewarm_concurrency=_limit(flags, "ext_user_memory", "prewarm_global_concurrency", 2),
+        )
+        registry.register("ext_user_memory", memory)
+        extension_routers.append(build_memory_router(memory))
+
+        launchpad = KpiLaunchpad(PgKpiCardRepository(pool), query_engine)
+        registry.register("ext_kpi_launchpad", launchpad)
+        extension_routers.append(build_kpi_router(launchpad))
+
+        scheduler = KpiScheduler(
+            PgSubscriptionRepository(pool),
+            PgSnapshotRepository(pool),
+            query_engine,
+            security_provider,
+            sink=AiomysqlDorisSnapshotSink(
+                host=settings.doris_host,
+                port=settings.doris_port,
+                user=settings.doris_user,
+                password=settings.doris_password,
+            ),
+            max_backfill_days=_limit(flags, "ext_kpi_scheduler", "max_backfill_days", 30),
+        )
+        registry.register("ext_kpi_scheduler", scheduler)
+        extension_routers.append(build_scheduler_router(scheduler))
+
+        governor = CorrectionGovernor(
+            PgRuleRepository(pool), PgApprovalRepository(pool), PgAuditRepository(pool)
+        )
+        registry.register("ext_correction_gov", governor)
+        extension_routers.append(build_correction_router(governor))
 
     llm_enabled = bool(settings.llm_api_key) if use_llm is None else use_llm
     intent_engine = IntentEngine(
         use_llm=llm_enabled,
         slot_llm=OpenAiCompatibleSlotLlm() if llm_enabled else None,
     )
-    gateway = ExecutionGateway(catalog=default_catalog(), config=config)
     store = PgExecutionStore(pool)
     cancel_registry = CancelRegistry()
     orchestrator = QueryOrchestrator(
@@ -124,8 +197,8 @@ async def build_services(
         slots=RedisSlotLedger(redis),
         events=RedisStreamPublisher(redis),
         cancel_registry=cancel_registry,
-        compiler=SemanticCompiler(catalog=default_catalog()),
-        catalog=default_catalog(),
+        compiler=compiler,
+        catalog=catalog,
         flags=flags,
         config=config,
     )
@@ -140,6 +213,7 @@ async def build_services(
         feedback=PgFeedbackWriter(pool),
         flags=flags,
         profile=settings.profile,
+        extension_routers=tuple(extension_routers),
     )
     return services, gateway, pool, redis, flags, config
 

@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -19,7 +18,7 @@ from contracts.intent_dsl_v3 import (
     Step3OntologyGrounding,
     TimeAnchor,
 )
-from contracts.security import UserSecurityContext, canonical_json_ordered, compute_safe_result_key
+from contracts.security import UserSecurityContext, compute_safe_result_key
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -155,12 +154,10 @@ class CompiledBundle(_Model):
 
 
 def canonical_dsl_hash(plan: CanonicalQueryPlan) -> str:
-    """DSL 规范哈希：与缓存键 / 事件 Payload / 审计日志共用同一实现。
+    """DSL 规范哈希：与缓存键 / 事件 Payload / 审计日志共用同一实现（DRY）。"""
+    from contracts.intent_dsl_v3 import canonical_plan_hash
 
-    使用保序序列化：指标/维度引用顺序决定 SQL 列序，绝不能被排序抹平。
-    """
-    payload = plan.model_dump(mode="json") if hasattr(plan, "model_dump") else plan
-    return hashlib.sha256(canonical_json_ordered(payload).encode("utf-8")).hexdigest()
+    return canonical_plan_hash(plan)
 
 
 __all__ = [

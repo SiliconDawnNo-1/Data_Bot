@@ -15,6 +15,7 @@ from contracts.intent_dsl_v3 import (
     Step3OntologyGrounding,
     TimeAnchor,
 )
+from contracts.receipt import PerMetricWatermarkInfo, VerifiableDataReceipt, make_receipt_id
 from contracts.security import RlsOrgScope, UserSecurityContext
 from services.core.semantic_compiler import CompileInput, SemanticCompiler, default_catalog
 
@@ -220,6 +221,43 @@ def compile_plan(plan, *, security, ground: Step3OntologyGrounding, anchors, com
     )
 
 
+def fake_receipt(
+    *,
+    trace_id: str = "trace-fake",
+    certification: str = "CERTIFIED",
+    status: str = "DELIVERED",
+    metric_uri: str = "metric://sales/net_revenue@v1",
+    spec_hash: str = "a" * 64,
+    safe_result_key: str = "b" * 64,
+    watermark: str = "2026-11-01T02:30:00+08:00",
+    tenant_id: str = "default",
+    user_id: str = "u_sales_east",
+) -> VerifiableDataReceipt:
+    """插件单测用的最小可验证凭证（字段合法，便于断言）。"""
+    result_hash = "c" * 64
+    return VerifiableDataReceipt(
+        receipt_id=make_receipt_id(
+            trace_id=trace_id, safe_result_key=safe_result_key, result_hash=result_hash
+        ),
+        trace_id=trace_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        status=status,  # type: ignore[arg-type]
+        certification_level=certification,  # type: ignore[arg-type]
+        lane="L1_FAST_OLAP",
+        spec_hash=spec_hash,
+        result_hash=result_hash,
+        per_metric_watermarks=(
+            PerMetricWatermarkInfo(metric_uri=metric_uri, watermark=watermark, dqc_status="PASSED"),
+        ),
+        applied_rls_summary="SCOPED:CN_EAST",
+        engine_id="doris_local_01",
+        latency_ms=1,
+        row_count=1,
+        safe_result_key=safe_result_key,
+    )
+
+
 def sse_headers(user_id: str, trace_id: str, *, tenant_id: str = "default") -> dict[str, str]:
     """标准零信任请求头（Bearer dev 令牌 + 租户 + 追踪 + 幂等键）。"""
     return {
@@ -256,6 +294,7 @@ __all__ = [
     "candidate",
     "compile_plan",
     "dim_binding",
+    "fake_receipt",
     "filter_binding",
     "grounding",
     "metric_plan",

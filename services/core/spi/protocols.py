@@ -12,14 +12,18 @@ from typing import Protocol, runtime_checkable
 from contracts.extension_dto import (
     ArrowTableMeta,
     CompiledPresentationBundle,
+    CorrectionNominationRecord,
     CorrectionRuleRecord,
     CorrectionSubmitRequest,
     DailyKpiSnapshotView,
     DispatchSummary,
+    ExtensionQueryResult,
     InsightCandidate,
     KpiCardConfigRecord,
     KpiCardConfigRequest,
     KpiCardSnapshotView,
+    KpiSubscriptionRecord,
+    KpiSubscriptionRequest,
     PersonalContextPack,
     PlaybookExecutionPlan,
     PromotionGateReport,
@@ -30,6 +34,44 @@ from contracts.extension_dto import (
 )
 from contracts.intent_dsl_v3 import CanonicalQueryPlan, SkillMatchCandidate, Step2IntentSlots
 from contracts.security import UserSecurityContext
+
+
+class QueryEngineError(Exception):
+    """Core 查询引擎的稳定错误（插件按 ``code`` 映射 HTTP，无需依赖 Core 内部异常）。"""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        http_status: int = 400,
+        guidance: dict | None = None,
+    ) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+        self.http_status = http_status
+        self.guidance = guidance or {}
+
+
+class QueryEngine(Protocol):
+    """Core 提供的“编译存储 DSL 并执行”能力（非可插拔插件，供增强环复用主核）。
+
+    插件（[P1] 预热 / [P4] KPI 卡片 / [P6] 每日快照）只依赖本 Protocol 与 DTO，
+    严禁 import ``services.core`` 内部实现（见 DIP 静态检查）。
+    """
+
+    async def compile_and_execute(
+        self, *, plan: CanonicalQueryPlan, security: UserSecurityContext, trace_id: str
+    ) -> ExtensionQueryResult: ...
+
+
+class SecurityContextProvider(Protocol):
+    """计算期 IAM 重验：读取 ``sys_user_context`` 的**实时**安全上下文（含转岗/离职）。"""
+
+    async def load_current(
+        self, *, tenant_id: str, user_id: str
+    ) -> UserSecurityContext | None: ...
 
 
 @runtime_checkable
@@ -108,13 +150,34 @@ class InsightClusterer(Protocol):
 class SnapshotScheduler(Protocol):
     """[P6] 每日 KPI 同步物化与对齐归因调度 — ASYNC_ISOLATED。"""
 
+    async def upsert_subscription(
+        self, req: KpiSubscriptionRequest, ctx: UserSecurityContext
+    ) -> KpiSubscriptionRecord: ...
+
+    async def list_subscriptions(
+        self, ctx: UserSecurityContext
+    ) -> Sequence[KpiSubscriptionRecord]: ...
+
     async def trigger_subscription_run(
         self, subscription_id: str, biz_date: str, idempotency_key: str
     ) -> SnapshotRunReceipt: ...
 
+    async def backfill_subscription(
+        self,
+        subscription_id: str,
+        up_to_biz_date: str,
+        requester_ctx: UserSecurityContext,
+        *,
+        max_days: int = 30,
+    ) -> tuple[SnapshotRunReceipt, ...]: ...
+
     async def query_snapshot(
         self, subscription_id: str, biz_date: str, requester_ctx: UserSecurityContext
     ) -> DailyKpiSnapshotView: ...
+
+    async def list_snapshots(
+        self, subscription_id: str, biz_date: str, requester_ctx: UserSecurityContext
+    ) -> Sequence[DailyKpiSnapshotView]: ...
 
 
 @runtime_checkable
@@ -128,6 +191,10 @@ class CorrectionApprover(Protocol):
     async def fetch_active_rules(
         self, ctx: UserSecurityContext, domain_id: str
     ) -> Sequence[CorrectionRuleRecord]: ...
+
+    async def nominate_promotion(
+        self, personal_rule_id: str, target_scope: str, ctx: UserSecurityContext
+    ) -> CorrectionNominationRecord: ...
 
     async def run_promotion_gates(self, approval_id: str) -> PromotionGateReport: ...
 
@@ -145,6 +212,9 @@ __all__ = [
     "InsightClusterer",
     "KpiLaunchpadService",
     "MemoryProvider",
+    "QueryEngine",
+    "QueryEngineError",
+    "SecurityContextProvider",
     "SkillRegistry",
     "SnapshotScheduler",
     "VizCompiler",

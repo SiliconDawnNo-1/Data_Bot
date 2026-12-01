@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -584,6 +585,18 @@ PredicateNot.model_rebuild()
 PredicateNotExists.model_rebuild()
 
 
+def canonical_plan_hash(plan: CanonicalQueryPlan) -> str:
+    """封闭 DSL 的规范哈希（缓存键 / 事件 / 纠偏 / 卡片 / 快照共用同一实现）。
+
+    使用保序序列化：指标/维度引用顺序决定 SQL 列序，绝不能被排序抹平（见
+    :func:`contracts.security.canonical_json_ordered`）。
+    """
+    from contracts.security import canonical_json_ordered
+
+    payload = plan.model_dump(mode="json") if hasattr(plan, "model_dump") else plan
+    return hashlib.sha256(canonical_json_ordered(payload).encode("utf-8")).hexdigest()
+
+
 __all__ = [
     "CanonicalQueryPlan",
     "ClarificationCardPayload",
@@ -601,4 +614,5 @@ __all__ = [
     "Step4DisambiguationGate",
     "TimeAnchor",
     "WhatIfSimulationPlan",
+    "canonical_plan_hash",
 ]

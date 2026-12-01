@@ -64,7 +64,8 @@ def _flags_with(name: str, enabled: bool):
 
 @pytest.mark.asyncio
 async def test_disabled_extension_is_skipped() -> None:
-    registry = ExtensionRegistry(feature_flags())
+    # Wave 2 已交付默认开启；本用例显式关闭以验证注册表门控语义。
+    registry = ExtensionRegistry(_flags_with("ext_user_memory", False))
     registry.register("ext_user_memory", _FakeMemory())
     result = await registry.call("ext_user_memory", "fetch_context_pack", _ctx())
     assert result.called is False
