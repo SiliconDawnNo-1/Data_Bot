@@ -140,6 +140,67 @@ async def test_llm_cannot_guess_domain_or_invent_filter() -> None:
 
 
 @pytest.mark.asyncio
+async def test_llm_cannot_invent_time_or_unknown_filter_fields() -> None:
+    time_payload = dict(
+        _SLOTS,
+        raw_filter_mentions=[
+            {"field_hint": "stat_month", "operator": "EQ", "raw_value": "2026年11月"}
+        ],
+    )
+    slots = await llm_first_extract(
+        "2026年11月财务净收入",
+        index=default_index(),
+        llm=_FakeLlm(time_payload),
+    )
+    assert slots.raw_filter_mentions == ()
+
+    guess_payload = dict(
+        _SLOTS,
+        raw_filter_mentions=[{"field_hint": "财务", "operator": "EQ", "raw_value": "财务"}],
+    )
+    slots = await llm_first_extract(
+        "财务净收入",
+        index=default_index(),
+        llm=_FakeLlm(guess_payload),
+    )
+    assert slots.raw_filter_mentions == ()
+
+
+@pytest.mark.asyncio
+async def test_llm_cannot_invent_segment_or_dimension_terms() -> None:
+    payload = dict(
+        _SLOTS,
+        raw_segment_mentions=["财务口径"],
+        raw_dimension_mentions=["财务口径"],
+        raw_metric_mentions=["非认证指标"],
+    )
+    slots = await llm_first_extract(
+        "2026年11月财务口径净收入",
+        index=default_index(),
+        llm=_FakeLlm(payload),
+    )
+    assert slots.raw_segment_mentions == ()
+    assert slots.raw_dimension_mentions == ()
+    assert "非认证指标" not in slots.raw_metric_mentions
+
+
+@pytest.mark.asyncio
+async def test_llm_grounded_ontology_filter_is_kept() -> None:
+    payload = dict(
+        _SLOTS,
+        raw_filter_mentions=[
+            {"field_hint": "region_code", "operator": "EQ", "raw_value": "华东"}
+        ],
+    )
+    slots = await llm_first_extract(
+        "华东销售净收入",
+        index=default_index(),
+        llm=_FakeLlm(payload),
+    )
+    assert any(item.field_hint == "region_code" for item in slots.raw_filter_mentions)
+
+
+@pytest.mark.asyncio
 async def test_invalid_llm_payload_falls_back_to_rule_slots() -> None:
     invalid = dict(_SLOTS, domain_intent="sales")
     slots = await llm_first_extract(

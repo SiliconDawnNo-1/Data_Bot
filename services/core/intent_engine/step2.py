@@ -245,11 +245,14 @@ async def llm_first_extract(
     # LLM 只负责自然语言槽位；规则结果必须并集补齐，绝不能因为 LLM 漏抽而丢掉
     # 已经确定性命中的指标/维度/过滤/阈值/权重。LLM 新增的每一项还必须能在原问题
     # 中找到字面依据，避免模型“猜”出一个域/过滤条件后静默改变口径。
-    return _merge_slots(slots, fallback, query)
+    return _merge_slots(slots, fallback, query, index)
 
 
 def _merge_slots(
-    llm_slots: Step2IntentSlots, rule_slots: Step2IntentSlots, query: str
+    llm_slots: Step2IntentSlots,
+    rule_slots: Step2IntentSlots,
+    query: str,
+    index: OntologyIndex,
 ) -> Step2IntentSlots:
     # 域消歧必须完全确定性：LLM 不得凭常识替用户选部门。
     domain_intent = rule_slots.domain_intent
@@ -267,19 +270,19 @@ def _merge_slots(
             "explicit_domain_hint": explicit_domain,
             "raw_metric_mentions": _union(
                 rule_slots.raw_metric_mentions,
-                _grounded_strings(llm_slots.raw_metric_mentions, grounded),
+                _grounded_metrics(llm_slots.raw_metric_mentions, grounded, index),
             ),
             "raw_dimension_mentions": _union(
                 rule_slots.raw_dimension_mentions,
-                _grounded_strings(llm_slots.raw_dimension_mentions, grounded),
+                _grounded_dimensions(llm_slots.raw_dimension_mentions, grounded, index),
             ),
             "raw_segment_mentions": _union(
                 rule_slots.raw_segment_mentions,
-                _grounded_strings(llm_slots.raw_segment_mentions, grounded),
+                _grounded_segments(llm_slots.raw_segment_mentions, grounded, index),
             ),
             "raw_filter_mentions": _union(
                 rule_slots.raw_filter_mentions,
-                _grounded_filters(llm_slots.raw_filter_mentions, grounded),
+                _grounded_filters(llm_slots.raw_filter_mentions, grounded, index),
             ),
             "raw_having_mentions": _union(
                 rule_slots.raw_having_mentions,
@@ -301,8 +304,59 @@ def _grounded_strings(items: tuple[str, ...], query: str) -> tuple[str, ...]:
     return tuple(item for item in items if item and _normalize_text(item) in query)
 
 
-def _grounded_filters(items: tuple[RawFilterMention, ...], query: str) -> tuple[RawFilterMention, ...]:
+def _grounded_metrics(
+    items: tuple[str, ...], query: str, index: OntologyIndex
+) -> tuple[str, ...]:
+    """LLM 新增的指标提及必须命中本体别名；否则会制造无法绑定的假指标。"""
+    return tuple(
+        item
+        for item in _grounded_strings(items, query)
+        if index.match_metric_mentions(item)
+    )
+
+
+def _grounded_dimensions(
+    items: tuple[str, ...], query: str, index: OntologyIndex
+) -> tuple[str, ...]:
+    return tuple(
+        item
+        for item in _grounded_strings(items, query)
+        if index.match_dimension_mentions(item)
+    )
+
+
+def _grounded_segments(
+    items: tuple[str, ...], query: str, index: OntologyIndex
+) -> tuple[str, ...]:
+    """客群提及必须命中 PREDEFINED_SEGMENT_FILTER 维度，域词/时间词不得伪装成客群。"""
+    return tuple(
+        item
+        for item in _grounded_strings(items, query)
+        if any(
+            dim.dim_type == "PREDEFINED_SEGMENT_FILTER"
+            for dim in index.match_dimension_mentions(item)
+        )
+    )
+
+
+_TIME_FIELD_RE = re.compile(
+    r"(^|_)(date|month|year|day|period|time)(_|$)|日期|月份|时间|周期", re.IGNORECASE
+)
+
+
+def _grounded_filters(
+    items: tuple[RawFilterMention, ...], query: str, index: OntologyIndex
+) -> tuple[RawFilterMention, ...]:
+    allowed_fields = index.filterable_fields()
+
     def grounded(item: RawFilterMention) -> bool:
+        field = (item.field_hint or "").strip().lower()
+        # 时间过滤由 Step 1 的时间锚点承载；LLM 不得在 where_predicates 里重复造时间过滤。
+        if field and _TIME_FIELD_RE.search(field):
+            return False
+        # 字段必须来自本体白名单；未知字段无法绑定，保留只会触发假澄清。
+        if field and field not in allowed_fields:
+            return False
         values = item.raw_value
         if isinstance(values, tuple):
             return any(_normalize_text(str(value)) in query for value in values)

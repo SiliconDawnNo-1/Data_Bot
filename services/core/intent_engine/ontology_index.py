@@ -135,6 +135,23 @@ class OntologyIndex:
     def dim_uri_for_field(self, field: str) -> str | None:
         return _VALUE_TO_DIM_URI.get(field)
 
+    def filterable_fields(self) -> frozenset[str]:
+        """LLM 槽位可新增的过滤字段白名单（本体真源，零猜测）。
+
+        只包含枚举词典字段、维度编码/名称/同义词、物理表达式末段与粒度列；
+        时间字段由 Step 1 的时间锚点承载，不在 ``where_predicates`` 里重复。
+        """
+        fields: set[str] = {entry.field for entry in self.ontology.value_dictionary}
+        fields.add("coupon_redemption")
+        for dim in self.ontology.dimensions_and_segments:
+            fields.add(dim.dim_code)
+            fields.add(dim.cn_name)
+            fields.update(dim.synonyms)
+            fields.update(dim.grain_columns)
+            if dim.physical_expr:
+                fields.add(dim.physical_expr.split(".")[-1].strip())
+        return frozenset(field.lower() for field in fields if field)
+
     def weight_code_for_phrase(self, phrase: str) -> str | None:
         if phrase.startswith("w_"):
             return phrase
